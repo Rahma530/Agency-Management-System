@@ -182,6 +182,7 @@ import { registerCustomRoleData } from './data/customRoles';
 import { EmployeeLogin } from './components/EmployeeLogin';
 import { EmployeeTestingMode, type GeneratedTestPassword, type TestAccountStatus } from './components/EmployeeTestingMode';
 import { EmployeeImpersonation } from './components/EmployeeImpersonation';
+import { TestIdentityLauncher } from './components/TestIdentityLauncher';
 import { SetPasswordScreen } from './components/SetPasswordScreen';
 import { ClientRegistrationModal } from './components/ClientRegistrationModal';
 import { BulkClientUploadModal } from './components/BulkClientUploadModal';
@@ -270,6 +271,11 @@ function readTestHandoff(): TestHandoff | null {
 // handoff below, for the same reason: easy to delete outright later, not entangled with anything
 // else.
 const EMPLOYEE_IMPERSONATION_ENABLED = import.meta.env.DEV || import.meta.env.VITE_ENABLE_EMPLOYEE_IMPERSONATION === 'true';
+// Testing Portal (simplified flow) — see supabase/functions/test-identity-service/index.ts.
+// Same env-flag convention as EMPLOYEE_IMPERSONATION_ENABLED above: on in local dev, gated by a
+// build-time secret in production. UI-visibility only — the Edge Function independently re-checks
+// the caller's role server-side regardless of whether this button is shown.
+const TEST_IDENTITY_SERVICE_ENABLED = import.meta.env.DEV || import.meta.env.VITE_ENABLE_TEST_IDENTITY_SERVICE === 'true';
 const IMPERSONATION_SESSION_KEY = 'agency_employee_impersonation_handoff';
 type ImpersonationHandoff = { employeeId: string; authId: string; email: string; sessionId: string };
 
@@ -902,11 +908,19 @@ export default function App() {
   const [impersonationHandoff, setImpersonationHandoff] = useState<ImpersonationHandoff | null>(readImpersonationHandoff);
   const [verifiedImpersonationAuthId, setVerifiedImpersonationAuthId] = useState<string | null>(null);
 
+  // Testing Portal — same "verify against a fresh DB read, not cached/demo state" reasoning as
+  // verifiedImpersonatorId above. Shown to ai_engineer only (the Edge Function itself also
+  // accepts head_of_technical — this is a UI-visibility choice, not the real permission check).
+  const [verifiedTestIdentityLauncherId, setVerifiedTestIdentityLauncherId] = useState<string | null>(null);
+  const [isTestIdentityLauncherOpen, setIsTestIdentityLauncherOpen] = useState(false);
+
   // Current active user based on authenticated session
   const canAccessTestingMode = EMPLOYEE_TESTING_MODE_ENABLED && !testHandoff && !impersonationHandoff && !!authenticatedUser
     && verifiedTesterId === authenticatedUser.id && canUseEmployeeTestingMode(authenticatedUser.role);
   const canAccessImpersonation = EMPLOYEE_IMPERSONATION_ENABLED && !testHandoff && !impersonationHandoff && !!authenticatedUser
     && verifiedImpersonatorId === authenticatedUser.id && canImpersonateEmployees(authenticatedUser.role);
+  const canAccessTestIdentityLauncher = TEST_IDENTITY_SERVICE_ENABLED && !testHandoff && !impersonationHandoff && !!authenticatedUser
+    && verifiedTestIdentityLauncherId === authenticatedUser.id && authenticatedUser.role === 'ai_engineer';
   const currentUser: UserRecord = authenticatedUser || (users && users.length > 0 ? users[0] : INITIAL_USERS[0]);
   const isRealTestSession = !!testHandoff && !!authenticatedUser
     && verifiedTestAuthId === testHandoff.authId && authenticatedUser.auth_id === testHandoff.authId
@@ -1330,6 +1344,31 @@ export default function App() {
     return () => { cancelled = true; };
   }, [authenticatedUser?.id, authenticatedUser?.role]);
 
+  // Testing Portal — validates the real Supabase JWT and the linked public.users row before
+  // exposing the launcher button, same reasoning as the impersonation effect above.
+  useEffect(() => {
+    let cancelled = false;
+    setVerifiedTestIdentityLauncherId(null);
+    setIsTestIdentityLauncherOpen(false);
+    if (!TEST_IDENTITY_SERVICE_ENABLED || !authenticatedUser || !isSupabaseConfigured()
+      || authenticatedUser.role !== 'ai_engineer') {
+      return;
+    }
+    (async () => {
+      const { data: { user }, error: authError } = await supabaseRaw.auth.getUser();
+      if (cancelled || authError || !user) return;
+      const { data: requester, error } = await supabaseRaw.from('users')
+        .select('id, role, auth_id, deactivated_at')
+        .eq('auth_id', user.id)
+        .maybeSingle();
+      if (!cancelled && !error && requester && requester.id === authenticatedUser.id
+        && requester.role === 'ai_engineer' && !requester.deactivated_at) {
+        setVerifiedTestIdentityLauncherId(requester.id);
+      }
+    })().catch((err) => console.warn('Test identity authorization check failed:', err));
+    return () => { cancelled = true; };
+  }, [authenticatedUser?.id, authenticatedUser?.role]);
+
   // TEMPORARY TRANSITION FEATURE — confirms a restored impersonationHandoff (e.g. after a page
   // refresh) still matches a real, live employee Auth session and RLS identity, same reasoning as
   // the Testing Mode effect above. A stale or tampered sessionStorage marker with no matching
@@ -1540,6 +1579,48 @@ export default function App() {
       throw new Error('Unexpected impersonation response.');
     }
     return data as { sessionId: string; hashedToken: string; employeeAuthId: string; employeeEmail: string };
+  };
+
+  // Testing Portal — same error-shaping pattern as invokeImpersonation above, against the
+  // separate test-identity-service function. Unlike impersonation, this never touches the
+  // caller's own session: it only returns a link for a brand-new synthetic identity.
+  const invokeTestIdentityAction = async (
+    body: Record<string, unknown>
+  ): Promise<Record<string, unknown>> => {
+    const { data, error } = await supabaseRaw.functions.invoke('test-identity-service', { body });
+    if (error) {
+      const context = error.context;
+      const status = context instanceof Response ? context.status : undefined;
+      let detail: string | undefined;
+      if (context instanceof Response) {
+        try {
+          const responseBody: unknown = await context.clone().json();
+          if (responseBody && typeof responseBody === 'object') {
+            const value = (responseBody as Record<string, unknown>).error ?? (responseBody as Record<string, unknown>).message;
+            if (typeof value === 'string') detail = value;
+          }
+        } catch { /* A gateway error may not have a JSON body. */ }
+      }
+      console.error('Test identity service request failed:', {
+        status, detail, errorName: error.name, errorMessage: error.message,
+      });
+      throw new Error(status
+        ? `Request failed (HTTP ${status}): ${detail || error.message}`
+        : `Request failed before an HTTP response: ${error.message}`);
+    }
+    return (data || {}) as Record<string, unknown>;
+  };
+
+  const createTestIdentity = async (targetRole: string, description: string) => {
+    const data = await invokeTestIdentityAction({ action: 'create', targetRole, description });
+    if (!data.sessionId || !data.testLink || !data.expiresAt) {
+      throw new Error('Unexpected response from the test identity service.');
+    }
+    return data as { sessionId: string; testLink: string; expiresAt: string };
+  };
+
+  const closeTestIdentitySession = async (sessionId: string): Promise<void> => {
+    await invokeTestIdentityAction({ action: 'close', sessionId });
   };
 
   // In-app replacement for manually running scripts/provisionAuthUsers.ts / resendRecoveryLink.ts.
@@ -8377,6 +8458,15 @@ export default function App() {
                 Impersonate Employee
               </button>
             )}
+            {canAccessTestIdentityLauncher && usersLoadedFromSupabase && (
+              <button
+                onClick={() => setIsTestIdentityLauncherOpen(true)}
+                className="test-identity-launcher-action hidden md:block rounded-xl border border-purple-600/60 bg-purple-950/40 px-3 py-2 text-xs font-bold text-purple-200 hover:bg-purple-900/60"
+                title="Create a synthetic test identity to safely try a change with any role, without touching real client/task data"
+              >
+                Test Identity
+              </button>
+            )}
             {/* زر النشاط الحي للمديرين — hidden below md: a desk-admin convenience, not essential mobile nav.
                 Also shown to the four team-lead roles, who get their own team-scoped feed (task
                 events only, via team_task_activity_feed()) instead of the admin activities read —
@@ -9661,6 +9751,13 @@ export default function App() {
           employees={users}
           onClose={() => setIsImpersonationSelectorOpen(false)}
           onStart={handleStartImpersonation}
+        />
+      )}
+      {canAccessTestIdentityLauncher && isTestIdentityLauncherOpen && (
+        <TestIdentityLauncher
+          onClose={() => setIsTestIdentityLauncherOpen(false)}
+          onCreate={createTestIdentity}
+          onCloseSession={closeTestIdentitySession}
         />
       )}
       <ClientRegistrationModal
