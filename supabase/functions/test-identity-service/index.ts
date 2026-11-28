@@ -166,14 +166,15 @@ Deno.serve(async (req) => {
     if (!redirectUrl) return response({ error: 'Test identity redirect URL is not configured.' }, 503);
 
     const targetRole = (input.targetRole || '').trim();
-    const description = (input.description || '').trim();
     if (!targetRole) return response({ error: 'targetRole is required.' }, 400);
     if (!BUILT_IN_ROLES.has(targetRole)) {
       return response({ error: 'That role is not supported yet. Only built-in roles can be test-identity targets for now (custom roles are not covered by this pass).' }, 400);
     }
-    if (!description || description.length > 500) {
-      return response({ error: 'description is required (max 500 characters).' }, 400);
-    }
+    // Optional — test_sessions.description stays NOT NULL (no migration needed for this), so an
+    // omitted/blank description is replaced with an auto-generated placeholder rather than
+    // relaxing the column. The field is for the audit log only, never read by any guard/check.
+    const trimmedDescription = (input.description || '').trim().slice(0, 500);
+    const description = trimmedDescription || `Test session — ${targetRole} — ${new Date().toISOString()}`;
 
     const shortId = crypto.randomUUID().replace(/-/g, '');
     const syntheticUserId = `test-usr-${shortId}`;

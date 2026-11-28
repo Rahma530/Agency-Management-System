@@ -1611,8 +1611,8 @@ export default function App() {
     return (data || {}) as Record<string, unknown>;
   };
 
-  const createTestIdentity = async (targetRole: string, description: string) => {
-    const data = await invokeTestIdentityAction({ action: 'create', targetRole, description });
+  const createTestIdentity = async (targetRole: string) => {
+    const data = await invokeTestIdentityAction({ action: 'create', targetRole });
     if (!data.sessionId || !data.testLink || !data.expiresAt) {
       throw new Error('Unexpected response from the test identity service.');
     }

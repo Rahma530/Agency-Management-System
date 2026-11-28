@@ -42,24 +42,23 @@ interface CreatedSession {
 
 interface Props {
   onClose: () => void;
-  onCreate: (targetRole: string, description: string) => Promise<CreatedSession>;
+  onCreate: (targetRole: string) => Promise<CreatedSession>;
   onCloseSession: (sessionId: string) => Promise<void>;
 }
 
 export function TestIdentityLauncher({ onClose, onCreate, onCloseSession }: Props) {
   const [targetRole, setTargetRole] = useState('');
-  const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [session, setSession] = useState<CreatedSession | null>(null);
   const [copied, setCopied] = useState(false);
 
   const create = async () => {
-    if (!targetRole || !description.trim() || busy) return;
+    if (!targetRole || busy) return;
     setBusy(true);
     setError('');
     try {
-      const result = await onCreate(targetRole, description.trim());
+      const result = await onCreate(targetRole);
       setSession(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create the test identity.');
@@ -114,16 +113,10 @@ export function TestIdentityLauncher({ onClose, onCreate, onCloseSession }: Prop
               <option value="">Select a role</option>
               {TESTABLE_ROLES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
-            <label htmlFor="test-identity-description" className="mt-4 block text-sm font-medium">What are you testing?</label>
-            <textarea id="test-identity-description" value={description} disabled={busy} maxLength={500}
-              onChange={(event) => { setDescription(event.target.value); setError(''); }}
-              rows={3}
-              placeholder="e.g. the new renewal-value edit field for AM Agents"
-              className="mt-2 w-full rounded-lg border border-purple-700 bg-[#110d19] p-3 text-sm text-white" />
             {error && <p role="alert" className="mt-3 text-sm text-red-300">{error}</p>}
             <div className="mt-5 flex items-center justify-end gap-3">
               <button onClick={onClose} disabled={busy} className="rounded-lg px-4 py-2 text-sm text-stone-300 disabled:opacity-50">Cancel</button>
-              <button onClick={() => void create()} disabled={busy || !targetRole || !description.trim()}
+              <button onClick={() => void create()} disabled={busy || !targetRole}
                 className="rounded-lg bg-purple-500 px-4 py-2 text-sm font-bold text-black disabled:opacity-50">
                 {busy ? 'Creating...' : 'Create Test Link'}
               </button>
