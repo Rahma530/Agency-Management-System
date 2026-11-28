@@ -301,6 +301,14 @@ Deno.serve(async (req) => {
 // tasks before clients, public.users before the Auth user it points to), then marks the
 // test_sessions row closed. Never deletes the test_sessions row itself -- that's the audit trail.
 // Best-effort and idempotent: a row already gone (e.g. a previous partial close) is not an error.
+//
+// IMPORTANT (fixed 2026-11-28, found via manual verification of a real session): this function
+// must clear test_sessions' own synthetic_user_id/synthetic_client_id/synthetic_task_id columns
+// *before* deleting the rows they point to. Those columns are themselves foreign keys back into
+// users/clients/tasks -- as long as they still point at a row, Postgres refuses to delete that
+// row (foreign-key violation). The previous version deleted in the other order and never checked
+// each delete's result, so every delete below was silently failing on this exact constraint: the
+// session ended up marked closed_at with its synthetic user/client/task still fully intact.
 async function closeSession(admin: ReturnType<typeof createClient>, sessionId: string): Promise<boolean> {
   const { data: session, error: sessionError } = await admin.from('test_sessions')
     .select('synthetic_user_id, synthetic_client_id, synthetic_task_id').eq('id', sessionId).maybeSingle();
@@ -313,20 +321,50 @@ async function closeSession(admin: ReturnType<typeof createClient>, sessionId: s
     authIdToDelete = syntheticUser?.auth_id ?? null;
   }
 
+  // Clear this audit row's own references first -- see the note above for why this order matters.
+  const { error: clearError } = await admin.from('test_sessions')
+    .update({ synthetic_user_id: null, synthetic_client_id: null, synthetic_task_id: null })
+    .eq('id', sessionId);
+  if (clearError) {
+    console.error(`closeSession(${sessionId}): failed to clear synthetic_*_id references:`, clearError.message);
+    return false;
+  }
+
+  let hadError = false;
   if (session.synthetic_task_id) {
-    await admin.from('tasks').delete().eq('id', session.synthetic_task_id);
+    const { error } = await admin.from('tasks').delete().eq('id', session.synthetic_task_id);
+    if (error) {
+      console.error(`closeSession(${sessionId}): failed to delete task ${session.synthetic_task_id}:`, error.message);
+      hadError = true;
+    }
   }
   if (session.synthetic_client_id) {
-    await admin.from('clients').delete().eq('id', session.synthetic_client_id);
+    const { error } = await admin.from('clients').delete().eq('id', session.synthetic_client_id);
+    if (error) {
+      console.error(`closeSession(${sessionId}): failed to delete client ${session.synthetic_client_id}:`, error.message);
+      hadError = true;
+    }
   }
   if (session.synthetic_user_id) {
-    await admin.from('users').delete().eq('id', session.synthetic_user_id);
+    const { error } = await admin.from('users').delete().eq('id', session.synthetic_user_id);
+    if (error) {
+      console.error(`closeSession(${sessionId}): failed to delete user ${session.synthetic_user_id}:`, error.message);
+      hadError = true;
+    }
   }
   if (authIdToDelete) {
-    await admin.auth.admin.deleteUser(authIdToDelete);
+    const { error } = await admin.auth.admin.deleteUser(authIdToDelete);
+    if (error) {
+      console.error(`closeSession(${sessionId}): failed to delete auth user ${authIdToDelete}:`, error.message);
+      hadError = true;
+    }
   }
 
   const { error: closeError } = await admin.from('test_sessions')
     .update({ closed_at: new Date().toISOString() }).eq('id', sessionId);
-  return !closeError;
+  if (closeError) {
+    console.error(`closeSession(${sessionId}): failed to set closed_at:`, closeError.message);
+    return false;
+  }
+  return !hadError;
 }
