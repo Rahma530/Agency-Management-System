@@ -56,7 +56,7 @@ const STATUS_FILTER_OPTIONS: { key: ClientStatus | 'all'; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'onboarding', label: 'Onboarding' },
   { key: 'active', label: 'Active' },
-  { key: 'paused', label: 'Paused' },
+  { key: 'paused', label: 'Hold' },
   { key: 'renewal', label: 'Renewal' },
   { key: 'closed', label: 'Closed' },
 ];

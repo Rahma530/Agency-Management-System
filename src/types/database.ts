@@ -245,6 +245,14 @@ export interface ClientRecord {
   // 20270115000000_am_renewal_scope.sql. This, not sales_owner_id being null, is what the AM
   // Renewal page filters on.
   am_renewal_registered_by?: string | null;
+  // "Hold" (displayed label only — the stored status value stays 'paused', see
+  // src/lib/clientStatus.ts) duration fields. Required when set_client_status() transitions a
+  // client into 'paused'; cleared back to null by that same RPC whenever the client leaves
+  // 'paused' for any other status, so a later Hold never inherits a previous one's dates. See
+  // 20270212000000_client_hold_status_fields.sql.
+  hold_started_on?: string | null;
+  hold_expected_end_on?: string | null;
+  hold_note?: string | null;
   am_team_lead_viewed_at?: string | null;
   // Field names kept as-is (Module 13 only renamed the status VALUE 'churned' -> 'closed', not
   // these columns) — set automatically by handleUpdateClientStatus (App.tsx) the moment status
@@ -349,7 +357,7 @@ export interface ClientAccessFields {
 // 20270112000000_fix_design_drive_link_select_grant.sql, which fixed create_task_copy() failing
 // outright for any client-linked task (a separate, more serious symptom of the same oversight).
 export const NON_SENSITIVE_CLIENT_COLUMNS =
-  'id, name, sector, industry, company, client_contact_name, phone_number, website_or_social_link, services, other_services, status, sales_owner_id, am_agent_id, am_team_lead_id, contract_value, start_date, renewal_date, renewal_history_count, am_team_lead_viewed_at, churn_reason, churned_at, portal_slug, due_value, remaining_value, contract_duration_months, sales_brief, am_agent_assigned_at, profit_margin_pct, created_at, is_inhouse, sort_order, design_drive_link, renewal_value, am_renewal_registered_by' as const;
+  'id, name, sector, industry, company, client_contact_name, phone_number, website_or_social_link, services, other_services, status, sales_owner_id, am_agent_id, am_team_lead_id, contract_value, start_date, renewal_date, renewal_history_count, am_team_lead_viewed_at, churn_reason, churned_at, portal_slug, due_value, remaining_value, contract_duration_months, sales_brief, am_agent_assigned_at, profit_margin_pct, created_at, is_inhouse, sort_order, design_drive_link, renewal_value, am_renewal_registered_by, hold_started_on, hold_expected_end_on, hold_note' as const;
 // IMPORTANT: this is a STAFF-side allowlist only. It is a frontend convenience, not a security
 // boundary — Postgres RLS restricts which ROWS a session can see, never which COLUMNS, so any
 // query that reaches a `clients` row (via RLS) can request `select=*` and read every column on

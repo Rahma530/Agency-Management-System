@@ -5163,10 +5163,23 @@ export default function App() {
   const handleUpdateClientStatus = async (
     clientId: string,
     newStatus: ClientStatus,
-    options?: { churn_reason?: string; churned_at?: string; renewal_date?: string }
+    options?: {
+      churn_reason?: string;
+      churned_at?: string;
+      renewal_date?: string;
+      hold_started_on?: string;
+      hold_expected_end_on?: string;
+      hold_note?: string;
+    }
   ) => {
     // Field names kept as churn_reason/churned_at (Module 13 only renamed the status VALUE
     // 'churned' -> 'closed', not these columns — see types/database.ts).
+    if (newStatus === 'paused') {
+      if (!options?.hold_started_on || !options?.hold_expected_end_on) {
+        throw new Error('A Hold start date and expected end date are required.');
+      }
+    }
+
     if (newStatus === 'closed') {
       if (!options?.churned_at) {
         throw new Error('Stop / Loss Date is required when closing a client.');
@@ -5197,6 +5210,9 @@ export default function App() {
         const { error } = await supabaseRaw.rpc('set_client_status', {
           p_client_id: clientId,
           p_new_status: newStatus,
+          p_hold_started_on: newStatus === 'paused' ? options?.hold_started_on : null,
+          p_hold_expected_end_on: newStatus === 'paused' ? options?.hold_expected_end_on : null,
+          p_hold_note: newStatus === 'paused' ? options?.hold_note || null : null,
         });
         if (error) throw error;
         await refreshPersistedClient(clientId);
@@ -9421,6 +9437,7 @@ export default function App() {
                 <ClientRenewalsPage
                   clients={clients}
                   clientRenewalPayments={clientRenewalPayments}
+                  clientRenewalEventsByClientId={clientRenewalEventsByClientId}
                   renewalEmployeeTargets={renewalEmployeeTargets}
                   users={users}
                   currentUser={currentUser}

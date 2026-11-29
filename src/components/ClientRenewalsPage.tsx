@@ -30,9 +30,10 @@
 // page needs no page-specific CSS to look right in both themes.
 
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, Search, Upload, Users as UsersIcon } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Clock, Search, Upload, Users as UsersIcon } from 'lucide-react';
 import {
   ClientRecord,
+  ClientRenewalEventRecord,
   ClientRenewalPaymentRecord,
   RenewalEmployeeTargetRecord,
   RenewalPaymentChannel,
@@ -62,6 +63,11 @@ const CORE_SERVICE_FILTERS: ServiceType[] = ['seo', 'social_media', 'media_buyin
 interface ClientRenewalsPageProps {
   clients: ClientRecord[];
   clientRenewalPayments: ClientRenewalPaymentRecord[];
+  // Every past confirmed renewal (confirm_client_renewal RPC), keyed by client_id — same map
+  // App.tsx already builds and passes to ServiceBriefsRoutingView/ClientDashboard. Each client's
+  // own array arrives pre-sorted renewal_sequence ascending (see App.tsx's
+  // refreshClientRenewalEvents, which orders it server-side).
+  clientRenewalEventsByClientId: Record<string, ClientRenewalEventRecord[]>;
   renewalEmployeeTargets: RenewalEmployeeTargetRecord[];
   users: UserRecord[];
   currentUser: UserRecord;
@@ -104,6 +110,7 @@ const lastDayOfThisMonth = () => {
 export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   clients,
   clientRenewalPayments,
+  clientRenewalEventsByClientId,
   renewalEmployeeTargets,
   users,
   currentUser,
@@ -130,6 +137,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [upsellSearchOpen, setUpsellSearchOpen] = useState(false);
   const [paymentClientId, setPaymentClientId] = useState<string | null>(null);
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
+  const [historyClientId, setHistoryClientId] = useState<string | null>(null);
   // Anchor point for the Record Payment / Upsell popovers — set to the triggering button's
   // position so the popover opens right where the AM clicked, in place of a centered modal
   // (owner's 2026-11-19 request: "no need for a form in the middle of the screen, let me record
@@ -299,6 +307,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
 
   const paymentClient = paymentClientId ? clients.find((c) => c.id === paymentClientId) : null;
   const upsellClient = upsellClientId ? clients.find((c) => c.id === upsellClientId) : null;
+  const historyClient = historyClientId ? clients.find((c) => c.id === historyClientId) : null;
 
   // Default anchor for popovers triggered from the search-first flows (Renewal/Upsell Events),
   // which have no specific row to anchor to — placed just under the top bar, roughly centered.
@@ -478,6 +487,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
                 <th className="p-3.5">Client</th>
                 <th className="p-3.5">Renewal Date</th>
+                <th className="p-3.5">Renewal History</th>
                 <th className="p-3.5">Duration</th>
                 <th className="p-3.5">Renewal Value</th>
                 <th className="p-3.5">Paid</th>
@@ -508,6 +518,30 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       )}
                     </td>
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{client.renewal_date || '—'}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">
+                      {(() => {
+                        const events = clientRenewalEventsByClientId[client.id] || [];
+                        if (events.length === 0) {
+                          return <span className="text-stone-500">—</span>;
+                        }
+                        const last = events[events.length - 1];
+                        return (
+                          <button
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                              setHistoryClientId(client.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800/50 hover:bg-stone-700/60 border border-stone-700/40 transition-colors"
+                            title="View this client's full renewal history"
+                          >
+                            <Clock className="w-3 h-3 text-stone-400" />
+                            <span className="font-mono">#{last.renewal_sequence}</span>
+                            <span className="text-stone-400">· {last.actual_renewal_date}</span>
+                          </button>
+                        );
+                      })()}
+                    </td>
                     <td className="p-3.5 text-stone-300 text-xs">{formatDuration(effectiveDurationMonths(client))}</td>
                     <td className="p-3.5 text-stone-200 font-mono">
                       {renewalValue != null ? renewalValue.toLocaleString() : '—'}
@@ -545,7 +579,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="p-6 text-center text-stone-500 text-xs">
+                  <td colSpan={9} className="p-6 text-center text-stone-500 text-xs">
                     No clients in this view.
                   </td>
                 </tr>
@@ -626,6 +660,15 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             await onRecordRenewalPayment(paymentClient.id, input);
             setPaymentClientId(null);
           }}
+        />
+      )}
+
+      {historyClient && (
+        <RenewalHistoryPopover
+          client={historyClient}
+          events={clientRenewalEventsByClientId[historyClient.id] || []}
+          anchor={popoverAnchor}
+          onClose={() => setHistoryClientId(null)}
         />
       )}
 
@@ -774,6 +817,37 @@ const AnchoredPopover: React.FC<{
     </>
   );
 };
+
+// Read-only — every row here is written only by confirm_client_renewal (Client Dashboard's
+// "Confirm Renewal" form); there is nothing to edit or delete from this view. Mirrors the
+// "Renewal History" list already shown on the Client Dashboard (Client Dates card), just
+// surfaced here too so the AM doesn't have to leave this screen to see past renewal dates.
+const RenewalHistoryPopover: React.FC<{
+  client: ClientRecord;
+  events: ClientRenewalEventRecord[];
+  anchor: { x: number; y: number };
+  onClose: () => void;
+}> = ({ client, events, anchor, onClose }) => (
+  <AnchoredPopover anchor={anchor} width={320} title={`Renewal History — ${client.name}`} onClose={onClose}>
+    {events.length === 0 ? (
+      <p className="text-xs text-stone-500">No renewals confirmed yet for this client.</p>
+    ) : (
+      <div className="space-y-1.5">
+        {events.map((event) => (
+          <div
+            key={event.id}
+            className="flex items-center justify-between gap-3 text-xs bg-black/20 rounded-lg px-2.5 py-1.5"
+          >
+            <span className="text-stone-300 font-semibold">Renewal #{event.renewal_sequence}</span>
+            <span className="text-stone-400 font-mono">
+              Target {event.completed_target_date} · Confirmed {event.actual_renewal_date}
+            </span>
+          </div>
+        ))}
+      </div>
+    )}
+  </AnchoredPopover>
+);
 
 const RecordPaymentPopover: React.FC<{
   client: ClientRecord;
