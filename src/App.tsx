@@ -3848,292 +3848,346 @@ export default function App() {
     }
 
     if (configured) {
-      try {
-        // Fetch clients
-        const { data: clientData, error: clientErr } = await supabaseRaw
-          .from('clients')
-          .select(NON_SENSITIVE_CLIENT_COLUMNS);
-        if (clientErr) {
-          console.error('Failed to load clients from Supabase:', clientErr);
-          showNotification(`Failed to load clients from the server: ${clientErr.message}`, 'info');
-        } else {
-          setClients(((clientData as ClientRecord[]) || []).map((client) => ({
-            ...client, services: getClientServices(client),
-          })));
+      // Every fetch below reads into its own, independent state slice and never depends on
+      // another fetch's result (task_comments/task_attachments are the one exception — they need
+      // activeTaskIds, computed from the tasks fetch, so they're grouped into the batch AFTER it).
+      // They used to run as one `await` after another — ~29 sequential network round trips before
+      // the screen had anything real on it on every single login or hard refresh.
+      //
+      // Restructured into small batches (up to 6 fetches each), run with Promise.all within a
+      // batch and batches awaited one after another. Deliberately NOT one single Promise.all of
+      // all ~29 at once: that would throw a burst of ~29 simultaneous connections at Postgres on
+      // every single page load — exactly the kind of spike that caused earlier incidents this
+      // project has already lived through (see useConsolidatedRealtimeSync's and
+      // startVisibilityAwarePoll's own comments above for that history). Batching keeps peak
+      // concurrent load per session small and bounded while still cutting end-to-end load time
+      // roughly by the number of batches instead of the number of queries.
+      //
+      // runTask() keeps one fetch throwing from aborting its batch-mates — matching the single
+      // outer try/catch this replaces, which only ever logged a warning and moved on.
+      const runTask = async (label: string, fn: () => Promise<void>): Promise<void> => {
+        try {
+          await fn();
+        } catch (err) {
+          console.warn(`Supabase query error (${label}), relying on local cached state:`, err);
         }
+      };
 
+      const recentWindowStart = isoDateDaysAgo(RECENT_DATA_WINDOW_DAYS);
+      let activeTaskIds: string[] = [];
+
+      // Batch 1 — clients + the two per-client history reads, and briefs + their two side tables.
+      await Promise.all([
+        runTask('clients', async () => {
+          const { data: clientData, error: clientErr } = await supabaseRaw
+            .from('clients')
+            .select(NON_SENSITIVE_CLIENT_COLUMNS);
+          if (clientErr) {
+            console.error('Failed to load clients from Supabase:', clientErr);
+            showNotification(`Failed to load clients from the server: ${clientErr.message}`, 'info');
+          } else {
+            setClients(((clientData as ClientRecord[]) || []).map((client) => ({
+              ...client, services: getClientServices(client),
+            })));
+          }
+        }),
         // A single RLS-scoped read supplies lifecycle history for every visible client; this
         // intentionally avoids a per-client query loop.
-        await refreshClientLifecyclePeriods();
-
+        runTask('client lifecycle periods', refreshClientLifecyclePeriods),
         // Same pattern for renewal history (Client Dashboard's "Renewal History" section).
-        await refreshClientRenewalEvents();
+        runTask('client renewal events', refreshClientRenewalEvents),
+        runTask('briefs', async () => {
+          const { data: briefData, error: briefErr } = await supabase.from('briefs').select('*');
+          if (briefErr) {
+            console.error('Failed to load briefs from Supabase:', briefErr);
+            showNotification(`Failed to load briefs from the server: ${briefErr.message}`, 'info');
+          } else {
+            setBriefs((briefData as BriefRecord[]) || []);
+          }
+        }),
+        runTask('brief revisions', async () => {
+          const { data: briefRevisionData, error: briefRevisionErr } = await supabase
+            .from('brief_revisions')
+            .select('*');
+          if (!briefRevisionErr && briefRevisionData) {
+            setBriefRevisions(briefRevisionData as BriefRevisionRecord[]);
+          }
+        }),
+        runTask('brief field schemas', async () => {
+          const { data: briefFieldSchemaData, error: briefFieldSchemaErr } = await supabase
+            .from('brief_field_schemas')
+            .select('*');
+          if (!briefFieldSchemaErr && briefFieldSchemaData) {
+            setBriefFieldSchemaRows(briefFieldSchemaData as BriefFieldSchemaRow[]);
+          }
+        }),
+      ]);
 
-        // Fetch briefs
-        const { data: briefData, error: briefErr } = await supabase.from('briefs').select('*');
-        if (briefErr) {
-          console.error('Failed to load briefs from Supabase:', briefErr);
-          showNotification(`Failed to load briefs from the server: ${briefErr.message}`, 'info');
-        } else {
-          setBriefs((briefData as BriefRecord[]) || []);
-        }
-
-        // Fetch brief revision history
-        const { data: briefRevisionData, error: briefRevisionErr } = await supabase
-          .from('brief_revisions')
-          .select('*');
-        if (!briefRevisionErr && briefRevisionData) {
-          setBriefRevisions(briefRevisionData as BriefRevisionRecord[]);
-        }
-
-        // Fetch the global brief field schema (source of truth moved here from a static import)
-        const { data: briefFieldSchemaData, error: briefFieldSchemaErr } = await supabase
-          .from('brief_field_schemas')
-          .select('*');
-        if (!briefFieldSchemaErr && briefFieldSchemaData) {
-          setBriefFieldSchemaRows(briefFieldSchemaData as BriefFieldSchemaRow[]);
-        }
-
-        // Fetch tasks — paginated (same 1000-row-per-page reasoning as fetchAllRows), and windowed:
-        // every OPEN task regardless of age (the live working set, never bounded by date) plus
-        // CLOSED tasks only from the last CLOSED_TASKS_DEFAULT_WINDOW_DAYS days. 'closed' is the
-        // one status that only accumulates — a task never leaves it — so the Closed column on the
-        // Task Board was the one part of this table growing unbounded with every day the company
-        // operates, independent of headcount, and task_visible_v2 runs once per row returned. Older
-        // closed tasks are fetched on demand via ensureClosedTasksInRange (CrossTeamTaskBoard's
-        // Closed-column date range control), never silently dropped.
-        const closedTasksSinceIso = isoDateDaysAgo(CLOSED_TASKS_DEFAULT_WINDOW_DAYS);
-        const { data: taskData, error: taskErr } = await fetchTasksWindowed<TaskRecord>(supabaseRaw, closedTasksSinceIso);
-        if (taskErr) {
-          console.error('Failed to load tasks from Supabase:', taskErr);
-          showNotification(`Failed to load tasks from the server: ${taskErr.message}`, 'info');
-        } else {
-          setTasks(taskData || []);
-          closedTasksWindowStartRef.current = closedTasksSinceIso;
-        }
-
+      // Batch 2 — tasks (needed by batch 3's comments/attachments fetch below) + its independent
+      // sibling tables.
+      await Promise.all([
+        runTask('tasks', async () => {
+          // Paginated (same 1000-row-per-page reasoning as fetchAllRows), and windowed: every
+          // OPEN task regardless of age (the live working set, never bounded by date) plus CLOSED
+          // tasks only from the last CLOSED_TASKS_DEFAULT_WINDOW_DAYS days. 'closed' is the one
+          // status that only accumulates — a task never leaves it — so the Closed column on the
+          // Task Board was the one part of this table growing unbounded with every day the
+          // company operates, independent of headcount, and task_visible_v2 runs once per row
+          // returned. Older closed tasks are fetched on demand via ensureClosedTasksInRange
+          // (CrossTeamTaskBoard's Closed-column date range control), never silently dropped.
+          const closedTasksSinceIso = isoDateDaysAgo(CLOSED_TASKS_DEFAULT_WINDOW_DAYS);
+          const { data: taskData, error: taskErr } = await fetchTasksWindowed<TaskRecord>(supabaseRaw, closedTasksSinceIso);
+          if (taskErr) {
+            console.error('Failed to load tasks from Supabase:', taskErr);
+            showNotification(`Failed to load tasks from the server: ${taskErr.message}`, 'info');
+          } else {
+            setTasks(taskData || []);
+            closedTasksWindowStartRef.current = closedTasksSinceIso;
+          }
+          activeTaskIds = (taskData || [])
+            .filter((t) => t.status !== 'completed' && t.status !== 'closed')
+            .map((t) => t.id);
+          loadedTaskThreadIdsRef.current = new Set(activeTaskIds);
+        }),
         // Multi-assignee membership is independent from tasks.assigned_to. The latter remains a
         // compatibility mirror only; Create/Edit Task reads this table as the source of truth.
-        try {
-          setTaskAssignees(await fetchTaskAssignees());
-        } catch (taskAssigneeError) {
-          console.error('Failed to load task assignees from Supabase:', taskAssigneeError);
-          setTaskAssignees([]);
-        }
-
+        runTask('task assignees', async () => {
+          try {
+            setTaskAssignees(await fetchTaskAssignees());
+          } catch (taskAssigneeError) {
+            console.error('Failed to load task assignees from Supabase:', taskAssigneeError);
+            setTaskAssignees([]);
+          }
+        }),
         // Task-platform links — same posture as task_assignees above: source of truth for the
         // Create/Edit Task forms and the board's chips/filter, independent of any other column.
-        try {
-          setTaskPlatformLinks(await fetchTaskPlatformLinks());
-        } catch (taskPlatformLinkError) {
-          console.error('Failed to load task platform links from Supabase:', taskPlatformLinkError);
-          setTaskPlatformLinks([]);
-        }
-
-        // Fetch task types (all rows, including inactive — an existing task may still reference a
+        runTask('task platform links', async () => {
+          try {
+            setTaskPlatformLinks(await fetchTaskPlatformLinks());
+          } catch (taskPlatformLinkError) {
+            console.error('Failed to load task platform links from Supabase:', taskPlatformLinkError);
+            setTaskPlatformLinks([]);
+          }
+        }),
+        // Task types (all rows, including inactive — an existing task may still reference a
         // deactivated type and needs it resolvable for display/editing)
-        const { data: taskTypeData, error: taskTypeErr } = await supabase.from('task_types').select('*');
-        if (!taskTypeErr && taskTypeData) {
-          setTaskTypes(taskTypeData as TaskTypeRecord[]);
-        }
-
-        // Fetch platforms (all rows, including inactive — same reasoning as task types above)
-        const { data: platformData, error: platformErr } = await supabaseRaw.from('platforms').select('*');
-        if (!platformErr && platformData) {
-          setPlatforms(platformData as PlatformRecord[]);
-        }
-
-        // Fetch task comments/attachments — windowed-load-plus-on-demand-backfill (see
-        // loadedTaskThreadIdsRef's own comment), keyed by task_id rather than a date column: only
-        // bulk-load threads for tasks still open (not completed/closed), the overwhelming majority
-        // of real comment/attachment activity. task_comments/task_attachments' RLS select policy
-        // runs task_visible_v2() once per row (20261104100000_task_visibility_cutover.sql), so an
-        // unconditional full-table select here ran that check against every comment/attachment the
-        // agency has EVER written, on every single login, by every employee — confirmed (via the
-        // Supabase Infrastructure page showing sustained 100% CPU on the Micro compute, recurring
-        // every Thu-Sat peak-usage window) as the main driver of that saturation. A closed/archived
-        // task's thread is backfilled on demand by ensureTaskThreadLoaded the moment its details are
-        // actually opened, instead of being loaded here regardless of whether anyone looks.
-        const activeTaskIds = (taskData || [])
-          .filter((t) => t.status !== 'completed' && t.status !== 'closed')
-          .map((t) => t.id);
-        loadedTaskThreadIdsRef.current = new Set(activeTaskIds);
-
-        if (activeTaskIds.length > 0) {
-          const { data: taskCommentData, error: taskCommentErr } = await supabase
-            .from('task_comments')
-            .select('*')
-            .in('task_id', activeTaskIds);
-          if (!taskCommentErr && taskCommentData) {
-            setTaskComments(taskCommentData as TaskCommentRecord[]);
+        runTask('task types', async () => {
+          const { data: taskTypeData, error: taskTypeErr } = await supabase.from('task_types').select('*');
+          if (!taskTypeErr && taskTypeData) {
+            setTaskTypes(taskTypeData as TaskTypeRecord[]);
           }
-
-          const { data: taskAttachmentData, error: taskAttachmentErr } = await supabase
-            .from('task_attachments')
-            .select('*')
-            .in('task_id', activeTaskIds);
-          if (!taskAttachmentErr && taskAttachmentData) {
-            setTaskAttachments(taskAttachmentData as TaskAttachmentRecord[]);
+        }),
+        // Platforms (all rows, including inactive — same reasoning as task types above)
+        runTask('platforms', async () => {
+          const { data: platformData, error: platformErr } = await supabaseRaw.from('platforms').select('*');
+          if (!platformErr && platformData) {
+            setPlatforms(platformData as PlatformRecord[]);
           }
-        } else {
-          setTaskComments([]);
-          setTaskAttachments([]);
-        }
+        }),
+      ]);
 
-        // Fetch capacity_logs — windowed to the last RECENT_DATA_WINDOW_DAYS (see that constant's
+      // Batch 3 — task comments/attachments (depend on batch 2's activeTaskIds) + more
+      // independent tables.
+      await Promise.all([
+        runTask('task comments/attachments', async () => {
+          // Windowed-load-plus-on-demand-backfill (see loadedTaskThreadIdsRef's own comment),
+          // keyed by task_id rather than a date column: only bulk-load threads for tasks still
+          // open (not completed/closed), the overwhelming majority of real comment/attachment
+          // activity. task_comments/task_attachments' RLS select policy runs task_visible_v2()
+          // once per row (20261104100000_task_visibility_cutover.sql), so an unconditional
+          // full-table select here ran that check against every comment/attachment the agency has
+          // EVER written, on every single login, by every employee — confirmed (via the Supabase
+          // Infrastructure page showing sustained 100% CPU on the Micro compute, recurring every
+          // Thu-Sat peak-usage window) as the main driver of that saturation. A closed/archived
+          // task's thread is backfilled on demand by ensureTaskThreadLoaded the moment its details
+          // are actually opened, instead of being loaded here regardless of whether anyone looks.
+          if (activeTaskIds.length > 0) {
+            const { data: taskCommentData, error: taskCommentErr } = await supabase
+              .from('task_comments')
+              .select('*')
+              .in('task_id', activeTaskIds);
+            if (!taskCommentErr && taskCommentData) {
+              setTaskComments(taskCommentData as TaskCommentRecord[]);
+            }
+
+            const { data: taskAttachmentData, error: taskAttachmentErr } = await supabase
+              .from('task_attachments')
+              .select('*')
+              .in('task_id', activeTaskIds);
+            if (!taskAttachmentErr && taskAttachmentData) {
+              setTaskAttachments(taskAttachmentData as TaskAttachmentRecord[]);
+            }
+          } else {
+            setTaskComments([]);
+            setTaskAttachments([]);
+          }
+        }),
+        // Capacity_logs — windowed to the last RECENT_DATA_WINDOW_DAYS (see that constant's
         // comment above): every current consumer (CapacityManagement, etc.) only ever shows
         // recent/current capacity, never a custom historical range.
-        const recentWindowStart = isoDateDaysAgo(RECENT_DATA_WINDOW_DAYS);
-        const { data: capData, error: capErr } = await fetchRowsSince<CapacityLogRecord>(
-          supabase, 'capacity_logs', 'date', recentWindowStart
-        );
-        if (capErr) {
-          console.error('Failed to load capacity logs from Supabase:', capErr);
-          showNotification(`Failed to load capacity logs from the server: ${capErr.message}`, 'info');
-        } else {
-          setCapacityLogs(capData || []);
-          capacityLogsWindowStartRef.current = recentWindowStart;
-        }
-
-        // Fetch daily_logs — same windowed load. ReportsHub backfills whatever falls outside this
+        runTask('capacity logs', async () => {
+          const { data: capData, error: capErr } = await fetchRowsSince<CapacityLogRecord>(
+            supabase, 'capacity_logs', 'date', recentWindowStart
+          );
+          if (capErr) {
+            console.error('Failed to load capacity logs from Supabase:', capErr);
+            showNotification(`Failed to load capacity logs from the server: ${capErr.message}`, 'info');
+          } else {
+            setCapacityLogs(capData || []);
+            capacityLogsWindowStartRef.current = recentWindowStart;
+          }
+        }),
+        // Daily_logs — same windowed load. ReportsHub backfills whatever falls outside this
         // window on demand (ensureDailyLogsSince/ensureAllDailyLogsLoaded below) when a report's
         // period or the Activity tab's "all dates" toggle actually needs it.
-        const { data: logData, error: logErr } = await fetchRowsSince<DailyLogRecord>(
-          supabase, 'daily_logs', 'date', recentWindowStart
-        );
-        if (logErr) {
-          console.error('Failed to load daily logs from Supabase:', logErr);
-          showNotification(`Failed to load daily logs from the server: ${logErr.message}`, 'info');
-        } else {
-          setDailyLogs(logData || []);
-          dailyLogsWindowStartRef.current = recentWindowStart;
-        }
+        runTask('daily logs', async () => {
+          const { data: logData, error: logErr } = await fetchRowsSince<DailyLogRecord>(
+            supabase, 'daily_logs', 'date', recentWindowStart
+          );
+          if (logErr) {
+            console.error('Failed to load daily logs from Supabase:', logErr);
+            showNotification(`Failed to load daily logs from the server: ${logErr.message}`, 'info');
+          } else {
+            setDailyLogs(logData || []);
+            dailyLogsWindowStartRef.current = recentWindowStart;
+          }
+        }),
+        // Extra_notes — same windowed load, same ReportsHub backfill-on-demand treatment.
+        runTask('extra notes', async () => {
+          const { data: noteData, error: noteErr } = await fetchRowsSince<ExtraNoteRecord>(
+            supabase, 'extra_notes', 'date', recentWindowStart
+          );
+          if (noteErr) {
+            console.error('Failed to load extra notes from Supabase:', noteErr);
+            showNotification(`Failed to load extra notes from the server: ${noteErr.message}`, 'info');
+          } else {
+            setExtraNotes(noteData || []);
+            extraNotesWindowStartRef.current = recentWindowStart;
+          }
+        }),
+        // Campaigns directly from Postgres (bypassing the legacy client-side campaigns proxy in
+        // lib/supabase.ts, same reasoning as the users fetch above — that proxy's select path
+        // reads from an in-memory array seeded once from INITIAL_CAMPAIGNS and never synced with
+        // the real table, so it could never reflect a real, empty campaigns table).
+        runTask('campaigns', async () => {
+          const { data: campaignData, error: campaignErr } = await supabaseRaw.from('campaigns').select('*');
+          if (campaignErr) {
+            console.error('Failed to load campaigns from Supabase:', campaignErr);
+            showNotification(`Failed to load campaigns from the server: ${campaignErr.message}`, 'info');
+          } else {
+            setCampaigns((campaignData as CampaignRecord[]) || []);
+          }
+        }),
+        // Assignments (service specialist delegation records)
+        runTask('assignments', refreshAssignments),
+      ]);
 
-        // Fetch extra_notes — same windowed load, same ReportsHub backfill-on-demand treatment.
-        const { data: noteData, error: noteErr } = await fetchRowsSince<ExtraNoteRecord>(
-          supabase, 'extra_notes', 'date', recentWindowStart
-        );
-        if (noteErr) {
-          console.error('Failed to load extra notes from Supabase:', noteErr);
-          showNotification(`Failed to load extra notes from the server: ${noteErr.message}`, 'info');
-        } else {
-          setExtraNotes(noteData || []);
-          extraNotesWindowStartRef.current = recentWindowStart;
-        }
+      // Batch 4 — Reporting Engine feeds + portal/meeting tables.
+      await Promise.all([
+        runTask('social insights', async () => {
+          const { data: socialInsightData, error: socialInsightErr } = await supabase
+            .from('social_insights')
+            .select('*');
+          if (!socialInsightErr && socialInsightData) {
+            setSocialInsights(socialInsightData as SocialInsightRecord[]);
+          }
+        }),
+        runTask('seo insights', async () => {
+          const { data: seoInsightData, error: seoInsightErr } = await supabase
+            .from('seo_insights')
+            .select('*');
+          if (!seoInsightErr && seoInsightData) {
+            setSeoInsights(seoInsightData as SeoInsightRecord[]);
+          }
+        }),
+        runTask('reports', async () => {
+          const { data: reportData, error: reportErr } = await supabase.from('reports').select('*');
+          if (!reportErr && reportData) {
+            setReports(reportData as ReportRecord[]);
+          }
+        }),
+        runTask('client comparisons', async () => {
+          const { data: comparisonData, error: comparisonErr } = await supabase
+            .from('client_comparisons')
+            .select('*');
+          if (!comparisonErr && comparisonData) {
+            setClientComparisons(comparisonData as ClientComparisonRecord[]);
+          }
+        }),
+        runTask('client portal users', async () => {
+          const { data: portalUserData, error: portalUserErr } = await supabase
+            .from('client_portal_users')
+            .select('*');
+          if (!portalUserErr && portalUserData) {
+            setClientPortalUsers(portalUserData as ClientPortalUserRecord[]);
+          }
+        }),
+        runTask('meetings', async () => {
+          const { data: meetingData, error: meetingErr } = await supabase.from('meetings').select('*');
+          if (!meetingErr && meetingData) {
+            setMeetings(meetingData as MeetingRecord[]);
+          }
+        }),
+      ]);
 
-        // Fetch campaigns directly from Postgres (bypassing the legacy client-side campaigns
-        // proxy in lib/supabase.ts, same reasoning as the users fetch above — that proxy's
-        // select path reads from an in-memory array seeded once from INITIAL_CAMPAIGNS and never
-        // synced with the real table, so it could never reflect a real, empty campaigns table).
-        const { data: campaignData, error: campaignErr } = await supabaseRaw.from('campaigns').select('*');
-        if (campaignErr) {
-          console.error('Failed to load campaigns from Supabase:', campaignErr);
-          showNotification(`Failed to load campaigns from the server: ${campaignErr.message}`, 'info');
-        } else {
-          setCampaigns((campaignData as CampaignRecord[]) || []);
-        }
-
-        // Fetch assignments (service specialist delegation records)
-        await refreshAssignments();
-
-        // Fetch social_insights (Reporting Engine: social media comparison indicators)
-        const { data: socialInsightData, error: socialInsightErr } = await supabase
-          .from('social_insights')
-          .select('*');
-        if (!socialInsightErr && socialInsightData) {
-          setSocialInsights(socialInsightData as SocialInsightRecord[]);
-        }
-
-        // Fetch seo_insights (Reporting Engine: weekly SEO comparison indicators)
-        const { data: seoInsightData, error: seoInsightErr } = await supabase
-          .from('seo_insights')
-          .select('*');
-        if (!seoInsightErr && seoInsightData) {
-          setSeoInsights(seoInsightData as SeoInsightRecord[]);
-        }
-
-        // Fetch reports (Reporting Engine)
-        const { data: reportData, error: reportErr } = await supabase.from('reports').select('*');
-        if (!reportErr && reportData) {
-          setReports(reportData as ReportRecord[]);
-        }
-
-        // Fetch client_comparisons (Reporting Engine)
-        const { data: comparisonData, error: comparisonErr } = await supabase
-          .from('client_comparisons')
-          .select('*');
-        if (!comparisonErr && comparisonData) {
-          setClientComparisons(comparisonData as ClientComparisonRecord[]);
-        }
-
-        // Fetch client_portal_users (Client Portal: invite/claim status for the AM-side UI)
-        const { data: portalUserData, error: portalUserErr } = await supabase
-          .from('client_portal_users')
-          .select('*');
-        if (!portalUserErr && portalUserData) {
-          setClientPortalUsers(portalUserData as ClientPortalUserRecord[]);
-        }
-
-        // Fetch meetings (Module 9 scaffolding: AM meeting recordings/manual transcript notes)
-        const { data: meetingData, error: meetingErr } = await supabase.from('meetings').select('*');
-        if (!meetingErr && meetingData) {
-          setMeetings(meetingData as MeetingRecord[]);
-        }
-
-        // Fetch client_contracts (Module 12 Phase 6: Sales's signed-contract upload)
-        const { data: contractData, error: contractErr } = await supabase.from('client_contracts').select('*');
-        if (!contractErr && contractData) {
-          setClientContracts(contractData as ClientContractRecord[]);
-        }
-
-        // Fetch client_renewal_payments + renewal_employee_targets (Client Renewals page,
-        // 2026-11-18). RLS already scopes both to what the caller can see, same convention as
-        // client_contracts above.
-        const { data: renewalPaymentData, error: renewalPaymentErr } = await supabase
-          .from('client_renewal_payments')
-          .select('*');
-        if (!renewalPaymentErr && renewalPaymentData) {
-          setClientRenewalPayments(renewalPaymentData as ClientRenewalPaymentRecord[]);
-        }
-
-        const { data: renewalTargetData, error: renewalTargetErr } = await supabase
-          .from('renewal_employee_targets')
-          .select('*');
-        if (!renewalTargetErr && renewalTargetData) {
-          setRenewalEmployeeTargets(renewalTargetData as RenewalEmployeeTargetRecord[]);
-        }
-
-        // Fetch brief_attachments — RLS already scopes this to whatever briefs the caller can see
+      // Batch 5 — contracts/renewals + remaining attachment/connection tables.
+      await Promise.all([
+        runTask('client contracts', async () => {
+          const { data: contractData, error: contractErr } = await supabase.from('client_contracts').select('*');
+          if (!contractErr && contractData) {
+            setClientContracts(contractData as ClientContractRecord[]);
+          }
+        }),
+        // client_renewal_payments + renewal_employee_targets (Client Renewals page, 2026-11-18).
+        // RLS already scopes both to what the caller can see, same convention as client_contracts.
+        runTask('client renewal payments', async () => {
+          const { data: renewalPaymentData, error: renewalPaymentErr } = await supabase
+            .from('client_renewal_payments')
+            .select('*');
+          if (!renewalPaymentErr && renewalPaymentData) {
+            setClientRenewalPayments(renewalPaymentData as ClientRenewalPaymentRecord[]);
+          }
+        }),
+        runTask('renewal employee targets', async () => {
+          const { data: renewalTargetData, error: renewalTargetErr } = await supabase
+            .from('renewal_employee_targets')
+            .select('*');
+          if (!renewalTargetErr && renewalTargetData) {
+            setRenewalEmployeeTargets(renewalTargetData as RenewalEmployeeTargetRecord[]);
+          }
+        }),
+        // brief_attachments — RLS already scopes this to whatever briefs the caller can see
         // (brief_attachments_select_rls mirrors briefs_select_rls exactly), so a plain select('*')
         // never over-fetches beyond what briefs itself already returned above.
-        const { data: briefAttachmentData, error: briefAttachmentErr } = await supabase
-          .from('brief_attachments')
-          .select('*');
-        if (!briefAttachmentErr && briefAttachmentData) {
-          setBriefAttachments(briefAttachmentData as BriefAttachmentRecord[]);
-        }
-
-        // Fetch daily_log_attachments — paginated (fetchAllRows), same proportional-growth
-        // reasoning as daily_logs itself (grows with headcount * days logged).
-        const { data: dailyLogAttachmentData, error: dailyLogAttachmentErr } = await fetchAllRows<DailyLogAttachmentRecord>(
-          supabase,
-          'daily_log_attachments'
-        );
-        if (!dailyLogAttachmentErr && dailyLogAttachmentData) {
-          setDailyLogAttachments(dailyLogAttachmentData);
-        }
-
-        // Fetch platform_connections (Module 6 scaffolding: manual integration status tracker)
-        const { data: platformConnectionData, error: platformConnectionErr } = await supabase
-          .from('platform_connections')
-          .select('*');
-        if (!platformConnectionErr && platformConnectionData) {
-          setPlatformConnections(platformConnectionData as PlatformConnectionRecord[]);
-        }
-
-      } catch (err) {
-        console.warn('Supabase query error, relying on local cached state:', err);
-      }
+        runTask('brief attachments', async () => {
+          const { data: briefAttachmentData, error: briefAttachmentErr } = await supabase
+            .from('brief_attachments')
+            .select('*');
+          if (!briefAttachmentErr && briefAttachmentData) {
+            setBriefAttachments(briefAttachmentData as BriefAttachmentRecord[]);
+          }
+        }),
+        // daily_log_attachments — paginated (fetchAllRows), same proportional-growth reasoning as
+        // daily_logs itself (grows with headcount * days logged).
+        runTask('daily log attachments', async () => {
+          const { data: dailyLogAttachmentData, error: dailyLogAttachmentErr } = await fetchAllRows<DailyLogAttachmentRecord>(
+            supabase,
+            'daily_log_attachments'
+          );
+          if (!dailyLogAttachmentErr && dailyLogAttachmentData) {
+            setDailyLogAttachments(dailyLogAttachmentData);
+          }
+        }),
+        // platform_connections (Module 6 scaffolding: manual integration status tracker)
+        runTask('platform connections', async () => {
+          const { data: platformConnectionData, error: platformConnectionErr } = await supabase
+            .from('platform_connections')
+            .select('*');
+          if (!platformConnectionErr && platformConnectionData) {
+            setPlatformConnections(platformConnectionData as PlatformConnectionRecord[]);
+          }
+        }),
+      ]);
     }
     setLoading(false);
     // authenticatedUser?.id (not the whole object) — loadData's body only ever checks
