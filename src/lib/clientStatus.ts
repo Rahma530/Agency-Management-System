@@ -19,8 +19,11 @@ export const CLIENT_STATUS_META: Record<
     color: 'var(--roas-good)',
     border: 'var(--border-success)',
   },
+  // Display label only — the stored status VALUE stays 'paused' everywhere (DB column, RLS,
+  // RPCs, historical rows); only how it reads on screen changed, per the product owner's request.
+  // See 20270212000000_client_hold_status_fields.sql for the Hold-duration fields that go with it.
   paused: {
-    label: 'Paused',
+    label: 'Hold',
     bg: 'var(--client-status-paused-tint)',
     color: 'var(--lilac)',
     border: 'var(--priority-low-border)',

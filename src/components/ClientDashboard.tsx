@@ -204,7 +204,14 @@ interface ClientDashboardProps {
   onUpdateClientStatus?: (
     clientId: string,
     newStatus: ClientStatus,
-    options?: { churn_reason?: string; churned_at?: string; renewal_date?: string }
+    options?: {
+      churn_reason?: string;
+      churned_at?: string;
+      renewal_date?: string;
+      hold_started_on?: string;
+      hold_expected_end_on?: string;
+      hold_note?: string;
+    }
   ) => Promise<void>;
   // newRenewalDate: required 'YYYY-MM-DD' — there is no implicit default anymore. See
   // handleConfirmRenewal below, which collects it inline before calling this.
@@ -405,6 +412,13 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [churnReasonInput, setChurnReasonInput] = useState('');
   const [churnDateInput, setChurnDateInput] = useState(getLocalCalendarDate);
   const [churnValidationError, setChurnValidationError] = useState('');
+  // Hold (display label only — stored status value stays 'paused') duration mini-form, mirroring
+  // the Closure form's shape exactly. See 20270212000000_client_hold_status_fields.sql.
+  const [showHoldConfirm, setShowHoldConfirm] = useState(false);
+  const [holdStartInput, setHoldStartInput] = useState(getLocalCalendarDate);
+  const [holdEndInput, setHoldEndInput] = useState('');
+  const [holdNoteInput, setHoldNoteInput] = useState('');
+  const [holdValidationError, setHoldValidationError] = useState('');
   const [showReopenConfirm, setShowReopenConfirm] = useState(false);
   const [reopenDateInput, setReopenDateInput] = useState(getLocalCalendarDate);
   const [reopenValidationError, setReopenValidationError] = useState('');
@@ -1325,7 +1339,14 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
 
   const handleTransition = async (
     newStatus: ClientStatus,
-    options?: { churn_reason?: string; churned_at?: string; renewal_date?: string }
+    options?: {
+      churn_reason?: string;
+      churned_at?: string;
+      renewal_date?: string;
+      hold_started_on?: string;
+      hold_expected_end_on?: string;
+      hold_note?: string;
+    }
   ) => {
     if (!onUpdateClientStatus) return;
     setIsUpdatingStatus(true);
@@ -1337,10 +1358,20 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
         setChurnDateInput(getLocalCalendarDate());
         setChurnValidationError('');
       }
+      if (newStatus === 'paused') {
+        setShowHoldConfirm(false);
+        setHoldStartInput(getLocalCalendarDate());
+        setHoldEndInput('');
+        setHoldNoteInput('');
+        setHoldValidationError('');
+      }
     } catch (error) {
       console.error('Client lifecycle transition failed:', error);
       if (newStatus === 'closed') {
         setChurnValidationError('Unable to close this client. Please try again.');
+      }
+      if (newStatus === 'paused') {
+        setHoldValidationError('Unable to place this client on Hold. Please try again.');
       }
     } finally {
       setIsUpdatingStatus(false);
@@ -1369,6 +1400,31 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
     await handleTransition('closed', {
       churn_reason: churnReasonInput.trim(),
       churned_at: stopDate,
+    });
+  };
+
+  const handleConfirmHold = async () => {
+    const startDate = holdStartInput.trim();
+    const endDate = holdEndInput.trim();
+
+    if (!startDate) {
+      setHoldValidationError('Hold Start Date is required.');
+      return;
+    }
+    if (!endDate) {
+      setHoldValidationError('Expected Hold End Date is required.');
+      return;
+    }
+    if (endDate < startDate) {
+      setHoldValidationError('Expected Hold End Date cannot be earlier than the Hold Start Date.');
+      return;
+    }
+
+    setHoldValidationError('');
+    await handleTransition('paused', {
+      hold_started_on: startDate,
+      hold_expected_end_on: endDate,
+      hold_note: holdNoteInput.trim(),
     });
   };
 
@@ -2109,6 +2165,18 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                   </div>
                 )}
 
+                {client.status === 'paused' && (
+                  <div className="p-3 rounded-lg bg-stone-900/40 border border-stone-600/40 text-xs text-lilac space-y-1">
+                    <strong className="block mb-0.5">On Hold</strong>
+                    <span className="block">
+                      {client.hold_started_on ? client.hold_started_on.slice(0, 10) : 'Start date not recorded'}
+                      {' → '}
+                      {client.hold_expected_end_on ? client.hold_expected_end_on.slice(0, 10) : 'expected end not recorded'}
+                    </span>
+                    {client.hold_note && <span className="block text-stone-300">{client.hold_note}</span>}
+                  </div>
+                )}
+
                 {client.status === 'closed' && canManageLifecycle && onReopenClient && !showReopenConfirm && (
                   <button
                     onClick={() => {
@@ -2180,7 +2248,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                   </div>
                 )}
 
-                {client.status !== 'closed' && !showChurnConfirm && (
+                {client.status !== 'closed' && !showChurnConfirm && !showHoldConfirm && (
                   <div className="flex items-center gap-2 flex-wrap">
                     {client.status === 'onboarding' && canManageLifecycle && onUpdateClientStatus && (
                       <button
@@ -2204,11 +2272,17 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
 
                     {client.status === 'active' && canManageLifecycle && onUpdateClientStatus && (
                       <button
-                        onClick={() => handleTransition('paused')}
+                        onClick={() => {
+                          setHoldStartInput(getLocalCalendarDate());
+                          setHoldEndInput('');
+                          setHoldNoteInput('');
+                          setHoldValidationError('');
+                          setShowHoldConfirm(true);
+                        }}
                         disabled={isUpdatingStatus}
                         className="px-3 py-1.5 rounded-lg text-xs font-bold text-lilac bg-stone-800/60 hover:bg-stone-700/60 hover:text-white border border-stone-600/40 transition-all"
                       >
-                        Pause Client
+                        Place on Hold…
                       </button>
                     )}
 
@@ -2349,6 +2423,70 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                         className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50 transition-all"
                       >
                         Confirm Closure
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {showHoldConfirm && (
+                  <div className="p-3 rounded-lg bg-stone-900/40 border border-stone-600/40 space-y-2">
+                    <label className="block text-xs font-semibold text-lilac">
+                      Hold Start Date <span className="text-red-400">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={holdStartInput}
+                      onChange={(e) => {
+                        setHoldStartInput(e.target.value);
+                        setHoldValidationError('');
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-xs bg-black/30 border border-stone-600/40 text-white outline-none focus:border-lilac"
+                    />
+                    <label className="block text-xs font-semibold text-lilac">
+                      Expected Hold End Date <span className="text-red-400">*</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={holdEndInput}
+                      min={holdStartInput || undefined}
+                      onChange={(e) => {
+                        setHoldEndInput(e.target.value);
+                        setHoldValidationError('');
+                      }}
+                      className="w-full px-3 py-2 rounded-lg text-xs bg-black/30 border border-stone-600/40 text-white outline-none focus:border-lilac"
+                    />
+                    <label className="block text-xs font-semibold text-lilac">Note (optional)</label>
+                    <textarea
+                      value={holdNoteInput}
+                      onChange={(e) => setHoldNoteInput(e.target.value)}
+                      placeholder="Anything extra worth noting about this Hold..."
+                      rows={2}
+                      className="w-full px-3 py-2 rounded-lg text-xs bg-black/30 border border-stone-600/40 text-white outline-none focus:border-lilac"
+                    />
+                    {holdValidationError && (
+                      <p className="text-xs text-red-300" role="alert">
+                        {holdValidationError}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        onClick={() => {
+                          setShowHoldConfirm(false);
+                          setHoldStartInput(getLocalCalendarDate());
+                          setHoldEndInput('');
+                          setHoldNoteInput('');
+                          setHoldValidationError('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium text-stone-300 bg-stone-800/40 hover:bg-stone-800/70 border border-stone-700/40 transition-all"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        onClick={handleConfirmHold}
+                        disabled={isUpdatingStatus || !holdStartInput || !holdEndInput}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50 transition-all"
+                      >
+                        Confirm Hold
                       </button>
                     </div>
                   </div>

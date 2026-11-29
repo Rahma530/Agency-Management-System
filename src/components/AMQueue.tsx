@@ -26,6 +26,7 @@ import {
   PlusCircle,
   Merge,
   CalendarClock,
+  PauseCircle,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -396,11 +397,11 @@ const ClientStatusQuickMenu: React.FC<{
                   Move to Renewal
                 </button>
                 <button
-                  onClick={() => choose(() => onStatusChange('paused'))}
+                  onClick={() => choose(onOpenDashboard)}
                   disabled={isUpdating}
                   className="w-full text-left px-3 py-1.5 text-[11px] font-semibold text-lilac hover:bg-stone-800/60 disabled:opacity-50"
                 >
-                  Pause Client
+                  Place on Hold…
                 </button>
               </>
             )}
@@ -763,6 +764,15 @@ export const AMQueue: React.FC<AMQueueProps> = ({
       setDashboardClientId(client.id);
       return;
     }
+    if (client.status === 'active' && targetStatus === 'paused') {
+      // Placing a client on Hold now always needs a start date + expected end date entered by
+      // hand (20270212000000_client_hold_status_fields.sql), so a drag drop can't complete it
+      // either — open the full Client Dashboard's Hold form instead, same as the quick-status
+      // menu does. Resuming (paused -> active) needs no extra fields, so that direction stays a
+      // direct one-click drag/drop below.
+      setDashboardClientId(client.id);
+      return;
+    }
     const allowed =
       (client.status === 'onboarding' && targetStatus === 'active') ||
       (client.status === 'active' && (targetStatus === 'renewal' || targetStatus === 'paused')) ||
@@ -799,7 +809,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
     { key: 'all', label: 'All' },
     { key: 'onboarding', label: 'Onboarding' },
     { key: 'active', label: 'Active' },
-    { key: 'paused', label: 'Paused' },
+    { key: 'paused', label: 'Hold' },
     { key: 'renewal', label: 'Renewal' },
     { key: 'closed', label: 'Closed' },
   ];
@@ -985,7 +995,34 @@ export const AMQueue: React.FC<AMQueueProps> = ({
           number. "Total In Onboarding" reuses the statusFilter dropdown's own state; the other
           two new toggles follow the same click-to-filter pattern "Clients with Missing Dates"
           already used before this change. */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4">
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter((prev) => (prev === 'paused' ? 'all' : 'paused'));
+            scrollToClientPortfolio();
+          }}
+          className="p-4 rounded-xl flex items-center justify-between text-left transition-all"
+          data-accent="neutral"
+          style={{
+            background: 'var(--gradient-card)',
+            border: statusFilter === 'paused' ? '1px solid var(--purple-light)' : '1px solid var(--border-soft)',
+          }}
+        >
+          <div>
+            <p className="text-xs font-semibold" style={{ color: 'var(--ink-soft)' }}>On Hold</p>
+            <p className="text-2xl font-bold mt-1 stat-number" style={{ color: 'var(--ink)' }}>
+              {visibleClients.filter((c) => c.status === 'paused').length}
+            </p>
+            <p className="text-[10px] mt-0.5" style={{ color: 'var(--ink-soft)' }}>
+              {statusFilter === 'paused' ? 'Showing only these — click to clear' : 'Click to filter the list below'}
+            </p>
+          </div>
+          <div className="w-9 h-9 rounded-lg flex items-center justify-center bg-purple-900/30 text-purple-300 border border-purple-800/30">
+            <PauseCircle className="w-4 h-4" />
+          </div>
+        </button>
+
         <button
           type="button"
           onClick={() => {
