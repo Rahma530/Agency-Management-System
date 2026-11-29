@@ -252,6 +252,24 @@ function isoDateDaysAgo(days: number): string {
   return `${year}-${month}-${day}`;
 }
 
+// Extracted from handleRegisterClient/handleBulkUploadClients (confirmed byte-identical role-check
+// expressions in both, via a full-codebase duplication audit) -- both the single-client
+// registration flow and the bulk-upload flow need to tell the same two things apart: "is this
+// caller one of the two AM-side roles that register/own clients day-to-day?" and "is this caller
+// management, who can additionally assign an AM Team Lead/Agent on someone else's behalf?". Scoped
+// deliberately to client-registration's own business meaning -- "management" here specifically
+// means "can register a client *and* assign its AM Team Lead", which includes am_team_lead itself
+// (an AM Team Lead can assign AM Agents under them); it is not a general-purpose "is this an
+// executive" check and should not be reused outside this client-registration context without
+// re-checking that the same meaning applies.
+function isAmRole(role: UserRole): boolean {
+  return role === 'am_team_lead' || role === 'am_agent';
+}
+
+function isManagementRole(role: UserRole): boolean {
+  return role === 'executive' || role === 'head_of_technical' || role === 'am_team_lead';
+}
+
 const EMPLOYEE_TESTING_MODE_ENABLED = false;
 const TEST_SESSION_KEY = 'agency_employee_test_handoff';
 type TestHandoff = { employeeId: string; authId: string; email: string };
@@ -930,6 +948,14 @@ export default function App() {
     && authenticatedUser.id === impersonationHandoff.employeeId;
   const canRegisterClients = canRegisterClient(currentUser.role);
   const userRoleInfo = getRoleInfo(currentUser?.role || 'sales');
+  // Shared gate for ClientRegistrationModal/BulkClientUploadModal's user-roster props (confirmed
+  // byte-identical in both places via a full-codebase duplication audit): sales/am_agent always see
+  // the roster they need for these two forms regardless of load state, everyone else only once
+  // usersLoadedFromSupabase confirms the full `users` table has actually finished loading (avoids
+  // briefly showing an incomplete roster while it's still streaming in). Each modal still receives
+  // a different shape built from this same gate (a filtered am_team_lead list vs. the raw users
+  // array) -- only the gating condition itself was identical, so only it is shared here.
+  const canSeeUserRosterForClientForms = currentUser.role === 'sales' || currentUser.role === 'am_agent' || usersLoadedFromSupabase;
 
   // Inhouse module (2026-11-02): the subset of `tasks` (itself already RLS-scoped to what the
   // signed-in user may see — task_visible_v2's new inhouse guard, migration 20261228000000, is
@@ -4831,8 +4857,8 @@ export default function App() {
     sales_brief?: string;
   }, contractFile: File | null, amRenewalEvent?: boolean) => {
     if (!canRegisterClients) throw new Error('You do not have permission to register clients.');
-    const isAmRegistration = currentUser.role === 'am_team_lead' || currentUser.role === 'am_agent';
-    const isManagementRegistration = currentUser.role === 'executive' || currentUser.role === 'head_of_technical' || currentUser.role === 'am_team_lead';
+    const isAmRegistration = isAmRole(currentUser.role);
+    const isManagementRegistration = isManagementRole(currentUser.role);
     if (!supabaseActive) throw new Error('Supabase is not configured; the client was not created.');
     // Every role submits an auto-resolved id (or none) from ClientRegistrationModal's
     // soleActiveAmTeamLeadId logic now — no role picks an AM Team Lead manually anymore. Still
@@ -4947,8 +4973,8 @@ export default function App() {
     sales_brief?: string;
   }) => {
     if (!canRegisterClients) throw new Error('You do not have permission to register clients.');
-    const isAmUpload = currentUser.role === 'am_team_lead' || currentUser.role === 'am_agent';
-    const isManagementUpload = currentUser.role === 'executive' || currentUser.role === 'head_of_technical' || currentUser.role === 'am_team_lead';
+    const isAmUpload = isAmRole(currentUser.role);
+    const isManagementUpload = isManagementRole(currentUser.role);
     if (!supabaseActive) throw new Error('Supabase is not configured; the client was not created.');
     const leadId = isManagementUpload
       ? await validateClientAssignment(clientData.am_team_lead_id, ['am_team_lead'], 'AM Team Leader')
@@ -9832,7 +9858,7 @@ export default function App() {
           setIsRegisterModalAmRenewalEvent(false);
         }}
         currentUser={currentUser}
-        amTeamLeaders={(currentUser.role === 'sales' || currentUser.role === 'am_agent' || usersLoadedFromSupabase)
+        amTeamLeaders={canSeeUserRosterForClientForms
           ? users.filter((u) => u.role === 'am_team_lead' && isActiveEmployee(u)) : []}
         amAgents={usersLoadedFromSupabase ? users.filter((u) => u.role === 'am_agent' && isActiveEmployee(u)) : []}
         prefillFrom={registerModalPrefillFrom}
@@ -9844,7 +9870,7 @@ export default function App() {
         isOpen={canRegisterClients && isBulkClientUploadOpen}
         onClose={() => setIsBulkClientUploadOpen(false)}
         currentUser={currentUser}
-        users={(currentUser.role === 'sales' || currentUser.role === 'am_agent' || usersLoadedFromSupabase) ? users : []}
+        users={canSeeUserRosterForClientForms ? users : []}
         clients={clients}
         onAddClientRow={handleBulkAddClient}
       />

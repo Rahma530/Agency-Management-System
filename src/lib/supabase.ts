@@ -1357,11 +1357,24 @@ export const supabaseRaw: SupabaseClient = getRawSupabase();
 // app state with no filter narrowing it to a bounded set. A `.select()` already narrowed with
 // `.eq()/.in()` to a known-small, bounded set (a single task's comments, one client's campaigns,
 // etc.) doesn't need this.
-export async function fetchAllRows<T>(
-  client: SupabaseClient,
-  table: string,
-  select: string = '*',
-  orderColumns: string[] = ['id']
+// Shared pagination loop. Every fetch* helper below hit the exact same silent-1000-row-cap problem
+// and, until this consolidation, each re-implemented its own copy of this loop (confirmed via a
+// full-codebase duplication audit: fetchAllRows/fetchRowsSince/fetchRowsInRange/fetchTasksWindowed/
+// fetchClosedTasksInRange were byte-identical in this part, differing only in which filters they
+// applied before paginating). Consolidated here so the pagination logic itself — page size, the
+// "short page means done" termination check, error short-circuiting — exists exactly once.
+//
+// buildPage is called once per page and must return a *fresh* query each time, with every filter
+// and .order() call already applied (this function only ever adds .range()) — Supabase/PostgREST
+// query builders are not safely reusable across calls once a terminal method like .range() has
+// been awaited on them, so each page needs its own freshly-built query object.
+//
+// Behavior preserved exactly from every pre-consolidation caller: starts at offset 0, requests
+// PAGE_SIZE (1000) rows at a time, stops the moment a page comes back shorter than PAGE_SIZE
+// (including an empty final/only page), and returns immediately with { data: null, error } on the
+// first page that errors (no partial results returned alongside an error, matching prior behavior).
+async function fetchPaginatedRows<T>(
+  buildPage: () => { range: (from: number, to: number) => PromiseLike<{ data: unknown; error: { message?: string } | null }> }
 ): Promise<{ data: T[] | null; error: { message?: string } | null }> {
   const PAGE_SIZE = 1000;
   const allRows: T[] = [];
@@ -1369,11 +1382,7 @@ export async function fetchAllRows<T>(
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    let query = client.from(table).select(select);
-    for (const col of orderColumns) {
-      query = query.order(col, { ascending: true });
-    }
-    const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
+    const { data, error } = await buildPage().range(from, from + PAGE_SIZE - 1);
 
     if (error) return { data: null, error };
 
@@ -1385,6 +1394,21 @@ export async function fetchAllRows<T>(
   }
 
   return { data: allRows, error: null };
+}
+
+export async function fetchAllRows<T>(
+  client: SupabaseClient,
+  table: string,
+  select: string = '*',
+  orderColumns: string[] = ['id']
+): Promise<{ data: T[] | null; error: { message?: string } | null }> {
+  return fetchPaginatedRows<T>(() => {
+    let query = client.from(table).select(select);
+    for (const col of orderColumns) {
+      query = query.order(col, { ascending: true });
+    }
+    return query;
+  });
 }
 
 // Same silent-1000-row-cap problem fetchAllRows solves, but for the opposite case: a handful of
@@ -1410,28 +1434,13 @@ export async function fetchRowsSince<T>(
   select: string = '*',
   orderColumns: string[] = ['id']
 ): Promise<{ data: T[] | null; error: { message?: string } | null }> {
-  const PAGE_SIZE = 1000;
-  const allRows: T[] = [];
-  let from = 0;
-
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
+  return fetchPaginatedRows<T>(() => {
     let query = client.from(table).select(select).gte(dateColumn, sinceIso);
     for (const col of orderColumns) {
       query = query.order(col, { ascending: true });
     }
-    const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
-
-    if (error) return { data: null, error };
-
-    const rows = (data as T[] | null) || [];
-    allRows.push(...rows);
-
-    if (rows.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
-  }
-
-  return { data: allRows, error: null };
+    return query;
+  });
 }
 
 // The on-demand counterpart to fetchRowsSince above: a narrow backfill for exactly the gap a
@@ -1448,28 +1457,13 @@ export async function fetchRowsInRange<T>(
   select: string = '*',
   orderColumns: string[] = ['id']
 ): Promise<{ data: T[] | null; error: { message?: string } | null }> {
-  const PAGE_SIZE = 1000;
-  const allRows: T[] = [];
-  let from = 0;
-
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
+  return fetchPaginatedRows<T>(() => {
     let query = client.from(table).select(select).gte(dateColumn, fromIso).lte(dateColumn, toIso);
     for (const col of orderColumns) {
       query = query.order(col, { ascending: true });
     }
-    const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
-
-    if (error) return { data: null, error };
-
-    const rows = (data as T[] | null) || [];
-    allRows.push(...rows);
-
-    if (rows.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
-  }
-
-  return { data: allRows, error: null };
+    return query;
+  });
 }
 
 // tasks-specific initial load: every task that is still open (any status other than 'closed',
@@ -1486,12 +1480,7 @@ export async function fetchTasksWindowed<T>(
   select: string = '*',
   orderColumns: string[] = ['id']
 ): Promise<{ data: T[] | null; error: { message?: string } | null }> {
-  const PAGE_SIZE = 1000;
-  const allRows: T[] = [];
-  let from = 0;
-
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
+  return fetchPaginatedRows<T>(() => {
     let query = client
       .from('tasks')
       .select(select)
@@ -1499,18 +1488,8 @@ export async function fetchTasksWindowed<T>(
     for (const col of orderColumns) {
       query = query.order(col, { ascending: true });
     }
-    const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
-
-    if (error) return { data: null, error };
-
-    const rows = (data as T[] | null) || [];
-    allRows.push(...rows);
-
-    if (rows.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
-  }
-
-  return { data: allRows, error: null };
+    return query;
+  });
 }
 
 // On-demand backfill for fetchTasksWindowed above: closed tasks whose completed_at falls within
@@ -1523,12 +1502,7 @@ export async function fetchClosedTasksInRange<T>(
   select: string = '*',
   orderColumns: string[] = ['id']
 ): Promise<{ data: T[] | null; error: { message?: string } | null }> {
-  const PAGE_SIZE = 1000;
-  const allRows: T[] = [];
-  let from = 0;
-
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
+  return fetchPaginatedRows<T>(() => {
     let query = client
       .from('tasks')
       .select(select)
@@ -1538,18 +1512,8 @@ export async function fetchClosedTasksInRange<T>(
     for (const col of orderColumns) {
       query = query.order(col, { ascending: true });
     }
-    const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
-
-    if (error) return { data: null, error };
-
-    const rows = (data as T[] | null) || [];
-    allRows.push(...rows);
-
-    if (rows.length < PAGE_SIZE) break;
-    from += PAGE_SIZE;
-  }
-
-  return { data: allRows, error: null };
+    return query;
+  });
 }
 
 // Dev-only: expose supabase globally for browser verification and direct security testing
