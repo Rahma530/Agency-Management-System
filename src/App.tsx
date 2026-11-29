@@ -183,6 +183,7 @@ import { EmployeeLogin } from './components/EmployeeLogin';
 import { EmployeeTestingMode, type GeneratedTestPassword, type TestAccountStatus } from './components/EmployeeTestingMode';
 import { EmployeeImpersonation } from './components/EmployeeImpersonation';
 import { TestIdentityLauncher } from './components/TestIdentityLauncher';
+import { OpenTestSessionsPanel } from './components/OpenTestSessionsPanel';
 import { SetPasswordScreen } from './components/SetPasswordScreen';
 import { ClientRegistrationModal } from './components/ClientRegistrationModal';
 import { BulkClientUploadModal } from './components/BulkClientUploadModal';
@@ -1647,6 +1648,19 @@ export default function App() {
 
   const closeTestIdentitySession = async (sessionId: string): Promise<void> => {
     await invokeTestIdentityAction({ action: 'close', sessionId });
+  };
+
+  // Backs OpenTestSessionsPanel below — a direct, RLS-scoped read of still-open test_sessions
+  // rows (test_sessions_select_rls already limits this to the caller's own role), independent of
+  // TestIdentityLauncher's own local modal state. See that panel's own comment for why this exists.
+  const fetchOpenTestSessions = async () => {
+    const { data, error } = await supabaseRaw
+      .from('test_sessions')
+      .select('id, requested_by, target_role, created_at, expires_at')
+      .is('closed_at', null)
+      .order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    return (data || []) as { id: string; requested_by: string; target_role: string; created_at: string; expires_at: string }[];
   };
 
   // In-app replacement for manually running scripts/provisionAuthUsers.ts / resendRecoveryLink.ts.
@@ -8571,6 +8585,13 @@ export default function App() {
               >
                 Test Identity
               </button>
+            )}
+            {canAccessTestIdentityLauncher && usersLoadedFromSupabase && (
+              <OpenTestSessionsPanel
+                fetchOpenSessions={fetchOpenTestSessions}
+                onCloseSession={closeTestIdentitySession}
+                resolveRequesterName={(userId) => users.find((u) => u.id === userId)?.name || userId}
+              />
             )}
             {/* زر النشاط الحي للمديرين — hidden below md: a desk-admin convenience, not essential mobile nav.
                 Also shown to the four team-lead roles, who get their own team-scoped feed (task
