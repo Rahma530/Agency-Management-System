@@ -889,10 +889,10 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
 
   const dailyLogSection = (
     <div className="p-4 rounded-[18px] space-y-3" style={{ background: 'var(--gradient-card)', border: '1px solid var(--border-medium)' }}>
-      <div className="flex items-center justify-between pb-2 border-b border-stone-800">
-        <div className="flex items-center gap-2">
+      <div className="flex items-center justify-between pb-2 border-b border-stone-800 flex-wrap gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <FileText className="w-4 h-4 text-purple-400" />
-          <h3 className="text-xs font-bold text-white">Daily Log</h3>
+          <h3 className="text-xs font-bold text-white whitespace-nowrap">Daily Log</h3>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           {myClients.length > 0 && (
@@ -909,7 +909,7 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
               ))}
             </select>
           )}
-          <div className="w-48">
+          <div className="w-40">
             {logDateRangeFilter ? (
               <DateRangeFilterControl
                 value={logDateRangeFilter}
@@ -1104,14 +1104,14 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
   const extraEffortSection = (
     <div className="p-4 rounded-[18px] space-y-3" style={{ background: 'var(--gradient-card)', border: '1px solid var(--border-medium)' }}>
       <div className="flex items-center justify-between pb-2 border-b border-stone-800 flex-wrap gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Star className="w-4 h-4 text-amber-300" />
-          <h3 className="text-xs font-bold text-white">Log Extra Effort</h3>
+          <h3 className="text-xs font-bold text-white whitespace-nowrap">Log Extra Effort</h3>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {/* Shares logDateRangeFilter with the Daily Log section above -- picking/clearing it
               here keeps both feeds in sync, since they're reviewed together. */}
-          <div className="w-48">
+          <div className="w-40">
             {logDateRangeFilter ? (
               <DateRangeFilterControl
                 value={logDateRangeFilter}
