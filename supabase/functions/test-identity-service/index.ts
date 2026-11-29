@@ -297,10 +297,11 @@ Deno.serve(async (req) => {
   return response({ error: 'Unknown action.' }, 400);
 });
 
-// Deletes a session's synthetic task, client, public.users row and Auth account (FK-safe order:
-// tasks before clients, public.users before the Auth user it points to), then marks the
-// test_sessions row closed. Never deletes the test_sessions row itself -- that's the audit trail.
-// Best-effort and idempotent: a row already gone (e.g. a previous partial close) is not an error.
+// Deletes everything a session's synthetic identity touched -- the task(s), client, any
+// daily_logs/extra_notes/reports/briefs/notifications/etc. it created, the public.users row, and
+// the Auth account -- then marks the test_sessions row closed. Never deletes the test_sessions row
+// itself -- that's the audit trail. Best-effort and idempotent: a row already gone (e.g. a
+// previous partial close) is not an error.
 //
 // IMPORTANT (fixed 2026-11-28, found via manual verification of a real session): this function
 // must clear test_sessions' own synthetic_user_id/synthetic_client_id/synthetic_task_id columns
@@ -309,6 +310,15 @@ Deno.serve(async (req) => {
 // row (foreign-key violation). The previous version deleted in the other order and never checked
 // each delete's result, so every delete below was silently failing on this exact constraint: the
 // session ended up marked closed_at with its synthetic user/client/task still fully intact.
+//
+// IMPORTANT (fixed 2026-11-29, reported by the user as Daily Log / Extra Effort rows still
+// showing after closing a session): the previous version of this function only ever deleted
+// tasks/clients/users/the Auth account -- it never touched daily_logs or extra_notes (or reports,
+// briefs, notifications, ...) created by the synthetic identity during the session, so those rows
+// leaked forever. The actual delete work is now done by one call to the
+// cleanup_test_identity_session() Postgres function (20270203000000_test_identity_full_cleanup.sql),
+// which walks the schema's own foreign keys to find and delete every row referencing the synthetic
+// user/client/task, instead of a hand-maintained table list that can (and did) miss tables.
 async function closeSession(admin: ReturnType<typeof createClient>, sessionId: string): Promise<boolean> {
   const { data: session, error: sessionError } = await admin.from('test_sessions')
     .select('synthetic_user_id, synthetic_client_id, synthetic_task_id').eq('id', sessionId).maybeSingle();
@@ -331,25 +341,17 @@ async function closeSession(admin: ReturnType<typeof createClient>, sessionId: s
   }
 
   let hadError = false;
-  if (session.synthetic_task_id) {
-    const { error } = await admin.from('tasks').delete().eq('id', session.synthetic_task_id);
+  if (session.synthetic_user_id || session.synthetic_client_id || session.synthetic_task_id) {
+    const { data: cleanupResult, error } = await admin.rpc('cleanup_test_identity_session', {
+      p_user_id: session.synthetic_user_id,
+      p_client_id: session.synthetic_client_id,
+      p_task_id: session.synthetic_task_id,
+    });
     if (error) {
-      console.error(`closeSession(${sessionId}): failed to delete task ${session.synthetic_task_id}:`, error.message);
+      console.error(`closeSession(${sessionId}): cleanup_test_identity_session failed:`, error.message);
       hadError = true;
-    }
-  }
-  if (session.synthetic_client_id) {
-    const { error } = await admin.from('clients').delete().eq('id', session.synthetic_client_id);
-    if (error) {
-      console.error(`closeSession(${sessionId}): failed to delete client ${session.synthetic_client_id}:`, error.message);
-      hadError = true;
-    }
-  }
-  if (session.synthetic_user_id) {
-    const { error } = await admin.from('users').delete().eq('id', session.synthetic_user_id);
-    if (error) {
-      console.error(`closeSession(${sessionId}): failed to delete user ${session.synthetic_user_id}:`, error.message);
-      hadError = true;
+    } else {
+      console.log(`closeSession(${sessionId}): cleanup_test_identity_session deleted:`, JSON.stringify(cleanupResult));
     }
   }
   if (authIdToDelete) {
