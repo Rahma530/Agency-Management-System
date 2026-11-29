@@ -3923,32 +3923,41 @@ export default function App() {
         }),
       ]);
 
-      // Batch 2 — tasks (needed by batch 3's comments/attachments fetch below) + its independent
-      // sibling tables.
+      // Batch 2a — tasks, isolated and run alone (not inside any Promise.all with sibling
+      // queries). This query is an OR-filtered, per-row-RLS-evaluated query
+      // (task_visible_v2/task_visible_level run once per row) that was already the historically
+      // expensive query in this codebase (see the Nov 26 incident), so it sits right at the edge
+      // of the Postgres statement_timeout even running alone on this project's constrained compute
+      // tier. Running it concurrently with 4 sibling queries (as a prior version of this batching
+      // did) reliably pushed it over that timeout under CPU contention — confirmed as a 100%
+      // reproducible regression. It must never again share a Promise.all with another query here.
+      await runTask('tasks', async () => {
+        // Paginated (same 1000-row-per-page reasoning as fetchAllRows), and windowed: every
+        // OPEN task regardless of age (the live working set, never bounded by date) plus CLOSED
+        // tasks only from the last CLOSED_TASKS_DEFAULT_WINDOW_DAYS days. 'closed' is the one
+        // status that only accumulates — a task never leaves it — so the Closed column on the
+        // Task Board was the one part of this table growing unbounded with every day the
+        // company operates, independent of headcount, and task_visible_v2 runs once per row
+        // returned. Older closed tasks are fetched on demand via ensureClosedTasksInRange
+        // (CrossTeamTaskBoard's Closed-column date range control), never silently dropped.
+        const closedTasksSinceIso = isoDateDaysAgo(CLOSED_TASKS_DEFAULT_WINDOW_DAYS);
+        const { data: taskData, error: taskErr } = await fetchTasksWindowed<TaskRecord>(supabaseRaw, closedTasksSinceIso);
+        if (taskErr) {
+          console.error('Failed to load tasks from Supabase:', taskErr);
+          showNotification(`Failed to load tasks from the server: ${taskErr.message}`, 'info');
+        } else {
+          setTasks(taskData || []);
+          closedTasksWindowStartRef.current = closedTasksSinceIso;
+        }
+        activeTaskIds = (taskData || [])
+          .filter((t) => t.status !== 'completed' && t.status !== 'closed')
+          .map((t) => t.id);
+        loadedTaskThreadIdsRef.current = new Set(activeTaskIds);
+      });
+
+      // Batch 2b — tasks' independent sibling tables (no shared compute pressure concern; small,
+      // cheap lookups), run together after tasks has already completed on its own.
       await Promise.all([
-        runTask('tasks', async () => {
-          // Paginated (same 1000-row-per-page reasoning as fetchAllRows), and windowed: every
-          // OPEN task regardless of age (the live working set, never bounded by date) plus CLOSED
-          // tasks only from the last CLOSED_TASKS_DEFAULT_WINDOW_DAYS days. 'closed' is the one
-          // status that only accumulates — a task never leaves it — so the Closed column on the
-          // Task Board was the one part of this table growing unbounded with every day the
-          // company operates, independent of headcount, and task_visible_v2 runs once per row
-          // returned. Older closed tasks are fetched on demand via ensureClosedTasksInRange
-          // (CrossTeamTaskBoard's Closed-column date range control), never silently dropped.
-          const closedTasksSinceIso = isoDateDaysAgo(CLOSED_TASKS_DEFAULT_WINDOW_DAYS);
-          const { data: taskData, error: taskErr } = await fetchTasksWindowed<TaskRecord>(supabaseRaw, closedTasksSinceIso);
-          if (taskErr) {
-            console.error('Failed to load tasks from Supabase:', taskErr);
-            showNotification(`Failed to load tasks from the server: ${taskErr.message}`, 'info');
-          } else {
-            setTasks(taskData || []);
-            closedTasksWindowStartRef.current = closedTasksSinceIso;
-          }
-          activeTaskIds = (taskData || [])
-            .filter((t) => t.status !== 'completed' && t.status !== 'closed')
-            .map((t) => t.id);
-          loadedTaskThreadIdsRef.current = new Set(activeTaskIds);
-        }),
         // Multi-assignee membership is independent from tasks.assigned_to. The latter remains a
         // compatibility mirror only; Create/Edit Task reads this table as the source of truth.
         runTask('task assignees', async () => {
