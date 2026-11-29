@@ -56,11 +56,13 @@ import { resolveDailyTaskTarget } from '../lib/designerScheduling';
 import { TASK_STATUS_ORDER, isTaskDone, canCloseTask, canSubmitTaskForClosing, canShowDoneLink, parseDoneLinks, resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { computeTaskDeletionPreview, collectTaskSubtreeIds, StagedTaskAttachment } from '../lib/taskOperations';
 import { canEditOwnDailyLog } from '../lib/dailyLogs';
+import { DateRangeFilterState, defaultDateRangeFilterState, resolveDateRangeFilter } from '../lib/dateRangePresets';
 import { SearchableMultiSelect } from './SearchableMultiSelect';
 import { DailyLogClientPicker } from './DailyLogClientPicker';
 import { DailyLogEditModal } from './DailyLogEditModal';
 import { DailyLogAttachmentsPreview } from './DailyLogAttachmentsPreview';
 import { DailyLogAttachmentsList } from './DailyLogAttachmentsList';
+import { DateRangeFilterControl } from './DateRangeFilterControl';
 import { TaskAttachmentPicker } from './TaskAttachmentPicker';
 import { TaskDeleteConfirmModal } from './TaskDeleteConfirmModal';
 
@@ -265,8 +267,14 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
   const [selectedLogClientIds, setSelectedLogClientIds] = useState<string[]>([]);
   const [createLogError, setCreateLogError] = useState<string | null>(null);
   const [logClientFilter, setLogClientFilter] = useState('all');
-  // Single-day browsing filter for the logs feed below — '' means "All dates".
-  const [logDateFilter, setLogDateFilter] = useState('');
+  // Shared date-range filter for both the Daily Logs feed and the Extra Effort feed below. null
+  // means "nothing picked yet" -- see the UX requirement note by relevantDailyLogs/relevantExtraNotes:
+  // both feeds stay hidden until a day or range is explicitly chosen, they never dump everything.
+  const [logDateRangeFilter, setLogDateRangeFilter] = useState<DateRangeFilterState | null>(null);
+  const resolvedLogDateRange = useMemo(
+    () => (logDateRangeFilter ? resolveDateRangeFilter(logDateRangeFilter) : null),
+    [logDateRangeFilter]
+  );
   const [isSubmittingLog, setIsSubmittingLog] = useState(false);
   // Editing an existing log opens DailyLogEditModal (a separate single-row form, rendered below)
   // rather than reusing this multi-client create modal.
@@ -544,19 +552,38 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
   }, [effectiveEmployee.id, extraLogEmployeeIds]);
 
   // UX requirement: the feed stays empty (with a "pick a date" prompt, see the Logs Feed render
-  // below) until a specific date is chosen — never dumps every log for the selected employee(s)
-  // at once. logDateFilter === '' is treated as "no date chosen yet", not "show every date".
+  // below) until a specific date or date range is chosen — never dumps every log for the selected
+  // employee(s) at once. logDateRangeFilter === null is treated as "nothing chosen yet".
   const relevantDailyLogs = useMemo(() => {
-    if (!logDateFilter) return [];
+    if (!resolvedLogDateRange) return [];
+    const { start, end } = resolvedLogDateRange;
     return dailyLogs
       .filter((log) => {
         if (!relevantLogEmployeeIds.has(log.user_id)) return false;
         if (logClientFilter !== 'all' && log.client_id !== logClientFilter) return false;
-        if (log.date !== logDateFilter) return false;
+        if (log.date < start || log.date > end) return false;
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || '').localeCompare(a.created_at || ''));
-  }, [dailyLogs, relevantLogEmployeeIds, logClientFilter, logDateFilter]);
+  }, [dailyLogs, relevantLogEmployeeIds, logClientFilter, resolvedLogDateRange]);
+
+  // Same hidden-until-picked rule applies to Extra Effort notes (extra_notes) — previously this
+  // screen had no Extra Effort feed at all (only the submission form), which is a separate gap
+  // from this one. 'blocker' category notes are excluded, same convention MyWorkHub.tsx already
+  // uses -- those are internal bookkeeping written alongside a blocked task, not a real Extra
+  // Effort entry meant for review here.
+  const relevantExtraNotes = useMemo(() => {
+    if (!resolvedLogDateRange) return [];
+    const { start, end } = resolvedLogDateRange;
+    return extraNotes
+      .filter((note) => {
+        if (!relevantLogEmployeeIds.has(note.user_id)) return false;
+        if (note.category === 'blocker') return false;
+        if (note.date < start || note.date > end) return false;
+        return true;
+      })
+      .sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || '').localeCompare(a.created_at || ''));
+  }, [extraNotes, relevantLogEmployeeIds, resolvedLogDateRange]);
 
   // Handlers for task status
   const handleAdvanceStatus = async (taskId: string, currentStatus: TaskStatus) => {
@@ -1789,21 +1816,30 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
                   </option>
                 ))}
               </select>
-              <div className="flex items-center gap-1">
-                <input
-                  type="date"
-                  value={logDateFilter}
-                  onChange={(e) => setLogDateFilter(e.target.value)}
-                  title="Select a date to view that day's daily reports"
-                  className="px-2.5 py-1.5 rounded-xl text-xs bg-stone-900 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
-                />
-                {logDateFilter && (
+              <div className="w-56">
+                {logDateRangeFilter ? (
+                  <DateRangeFilterControl
+                    value={logDateRangeFilter}
+                    onChange={setLogDateRangeFilter}
+                    trailing={
+                      <button
+                        type="button"
+                        onClick={() => setLogDateRangeFilter(null)}
+                        aria-label="Clear date filter"
+                        className="text-stone-500 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    }
+                  />
+                ) : (
                   <button
                     type="button"
-                    onClick={() => setLogDateFilter('')}
-                    className="px-2 py-1.5 rounded-xl text-[11px] font-semibold text-stone-400 hover:text-white bg-stone-900 border border-stone-800"
+                    onClick={() => setLogDateRangeFilter(defaultDateRangeFilterState())}
+                    title="Select a date or date range to view daily reports and Extra Effort notes"
+                    className="w-full px-2.5 py-1.5 rounded-xl text-xs bg-stone-900 border border-stone-800 text-left text-stone-400 hover:text-white hover:border-purple-500 focus:outline-none focus:border-purple-500"
                   >
-                    Clear
+                    Select Date / Range
                   </button>
                 )}
               </div>
@@ -1823,14 +1859,14 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
           </div>
 
           {/* Logs Feed */}
-          {!logDateFilter ? (
+          {!logDateRangeFilter ? (
             <div
               className="p-10 text-center rounded-[18px] border border-stone-800"
               style={{ background: 'var(--gradient-card)' }}
             >
               <FileText className="w-8 h-8 text-stone-600 mx-auto mb-2" />
-              <h4 className="text-xs font-bold text-white">Select a date above to view daily activity reports.</h4>
-              <p className="text-xs text-stone-400 mt-1">Reports are shown one day at a time.</p>
+              <h4 className="text-xs font-bold text-white">Select a date or date range above to view daily activity reports.</h4>
+              <p className="text-xs text-stone-400 mt-1">Nothing is shown until a date is picked.</p>
             </div>
           ) : relevantDailyLogs.length === 0 ? (
             <div
@@ -1944,6 +1980,63 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
               })}
             </div>
           )}
+
+          {/* Extra Effort Feed — shares the same logDateRangeFilter picked above, so it never
+              needs its own date control; hidden/empty states mirror the Daily Logs feed above. */}
+          <div className="pt-2">
+            <h4 className="text-xs font-bold text-white flex items-center gap-2 mb-3">
+              <Star className="w-4 h-4 text-amber-300" />
+              <span>Extra Effort</span>
+            </h4>
+            {!logDateRangeFilter ? (
+              <div
+                className="p-10 text-center rounded-[18px] border border-stone-800"
+                style={{ background: 'var(--gradient-card)' }}
+              >
+                <Star className="w-8 h-8 text-stone-600 mx-auto mb-2" />
+                <h4 className="text-xs font-bold text-white">Select a date or date range above to view Extra Effort notes.</h4>
+                <p className="text-xs text-stone-400 mt-1">Nothing is shown until a date is picked.</p>
+              </div>
+            ) : relevantExtraNotes.length === 0 ? (
+              <div
+                className="p-10 text-center rounded-[18px] border border-stone-800"
+                style={{ background: 'var(--gradient-card)' }}
+              >
+                <Star className="w-8 h-8 text-stone-600 mx-auto mb-2" />
+                <h4 className="text-xs font-bold text-white">No Extra Effort notes recorded for the selected employee(s) in this range.</h4>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {relevantExtraNotes.map((note) => {
+                  const noteUser = users.find((u) => u.id === note.user_id);
+                  return (
+                    <div
+                      key={note.id}
+                      className="p-4 rounded-[16px] border border-amber-900/40 hover:border-amber-500/40 bg-stone-900/60 transition-all space-y-2 shadow-md"
+                    >
+                      <div className="flex items-center flex-wrap gap-y-1.5 justify-between pb-2 border-b border-stone-800 text-xs">
+                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                          <div
+                            className="w-6 h-6 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0 bg-amber-900/60 text-amber-200"
+                          >
+                            {noteUser?.name.charAt(0) || 'U'}
+                          </div>
+                          <span className="font-bold text-white">{noteUser?.name || 'Employee'}</span>
+                          <span className="text-stone-400 text-[11px]">({noteUser?.team || noteUser?.role})</span>
+                        </div>
+                        <span className="text-[11px] font-mono text-amber-300 bg-amber-950/60 px-2.5 py-0.5 rounded-full border border-amber-800">
+                          Date: {note.date}
+                        </span>
+                      </div>
+                      <p className="text-xs text-stone-200 leading-relaxed whitespace-pre-wrap break-words">
+                        {note.note_text}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
