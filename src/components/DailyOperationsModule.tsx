@@ -543,12 +543,16 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
     return new Set([effectiveEmployee.id, ...extraLogEmployeeIds]);
   }, [effectiveEmployee.id, extraLogEmployeeIds]);
 
+  // UX requirement: the feed stays empty (with a "pick a date" prompt, see the Logs Feed render
+  // below) until a specific date is chosen — never dumps every log for the selected employee(s)
+  // at once. logDateFilter === '' is treated as "no date chosen yet", not "show every date".
   const relevantDailyLogs = useMemo(() => {
+    if (!logDateFilter) return [];
     return dailyLogs
       .filter((log) => {
         if (!relevantLogEmployeeIds.has(log.user_id)) return false;
         if (logClientFilter !== 'all' && log.client_id !== logClientFilter) return false;
-        if (logDateFilter && log.date !== logDateFilter) return false;
+        if (log.date !== logDateFilter) return false;
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || '').localeCompare(a.created_at || ''));
@@ -1790,7 +1794,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
                   type="date"
                   value={logDateFilter}
                   onChange={(e) => setLogDateFilter(e.target.value)}
-                  title="Filter to a single day — leave blank for all dates"
+                  title="Select a date to view that day's daily reports"
                   className="px-2.5 py-1.5 rounded-xl text-xs bg-stone-900 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
                 />
                 {logDateFilter && (
@@ -1799,7 +1803,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
                     onClick={() => setLogDateFilter('')}
                     className="px-2 py-1.5 rounded-xl text-[11px] font-semibold text-stone-400 hover:text-white bg-stone-900 border border-stone-800"
                   >
-                    All dates
+                    Clear
                   </button>
                 )}
               </div>
@@ -1819,13 +1823,22 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
           </div>
 
           {/* Logs Feed */}
-          {relevantDailyLogs.length === 0 ? (
+          {!logDateFilter ? (
             <div
               className="p-10 text-center rounded-[18px] border border-stone-800"
               style={{ background: 'var(--gradient-card)' }}
             >
               <FileText className="w-8 h-8 text-stone-600 mx-auto mb-2" />
-              <h4 className="text-xs font-bold text-white">No previous daily activity reports recorded for the selected employee(s).</h4>
+              <h4 className="text-xs font-bold text-white">Select a date above to view daily activity reports.</h4>
+              <p className="text-xs text-stone-400 mt-1">Reports are shown one day at a time.</p>
+            </div>
+          ) : relevantDailyLogs.length === 0 ? (
+            <div
+              className="p-10 text-center rounded-[18px] border border-stone-800"
+              style={{ background: 'var(--gradient-card)' }}
+            >
+              <FileText className="w-8 h-8 text-stone-600 mx-auto mb-2" />
+              <h4 className="text-xs font-bold text-white">No daily activity reports recorded for the selected employee(s) on this date.</h4>
               <p className="text-xs text-stone-400 mt-1">Use the button above to add one.</p>
             </div>
           ) : (
