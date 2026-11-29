@@ -9437,6 +9437,7 @@ export default function App() {
                 <ClientRenewalsPage
                   clients={clients}
                   clientRenewalPayments={clientRenewalPayments}
+                  clientRenewalEventsByClientId={clientRenewalEventsByClientId}
                   renewalEmployeeTargets={renewalEmployeeTargets}
                   users={users}
                   currentUser={currentUser}
