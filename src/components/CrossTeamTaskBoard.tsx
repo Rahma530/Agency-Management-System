@@ -106,6 +106,8 @@ import type { AssignableEmployee } from '../lib/departmentStaffing';
 import { getCreativeTeams, isCreativeAssignee, pickMostLoadedAssignee, resolveDailyTaskTarget, suggestDueDateAndHours } from '../lib/designerScheduling';
 import { MAX_TASKS_PER_DAY, SUGGESTION_LOOKAHEAD_DAYS } from '../config/designerScheduling';
 import { addReportDays } from '../lib/reportPeriods';
+import { DateRangeFilterState, defaultDateRangeFilterState, resolveDateRangeFilter } from '../lib/dateRangePresets';
+import { DateRangeFilterControl } from './DateRangeFilterControl';
 import { SubtaskList } from './SubtaskList';
 import { TaskCommentThread } from './TaskCommentThread';
 import { TaskAttachmentList } from './TaskAttachmentList';
@@ -643,17 +645,48 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
   // TASK_COLUMN_SORT_DEFAULT_DIRECTION below — e.g. Priority defaults to highest-first, Task
   // title to A→Z).
   const [columnSort, setColumnSort] = useState<{ field: TaskColumnSortField; direction: 'asc' | 'desc' } | null>(null);
-  // "Date" filter — one free-text calendar-day picker, separate from the Quick Filter pills above.
-  // Empty string means no filter. Owner-requested merge of what used to be two separate exclusive
-  // fields (Completed On / Due On): "مش عايزة completed on ولا due date... عايزة اكتب التاريخ بس
-  // يظهرلي كل ال tasks في اليوم ده و انا اللي هختار الحالة" — type one date, see every task
-  // relevant to that day regardless of status, and pick the status separately via the Status
-  // dropdown. A task matches if it's due that day (due_date, a plain `date` column, already
-  // "YYYY-MM-DD" — direct string compare, no timezone conversion needed) OR was completed that day
+  // "Date" filter — a Date Range Filter (Today/Yesterday/Last 7 Days/.../Custom Range), separate
+  // from the Quick Filter pills above. null means no filter. Started as a single-day picker, then
+  // owner-requested merge of what used to be two separate exclusive fields (Completed On / Due
+  // On): "مش عايزة completed on ولا due date... عايزة اكتب التاريخ بس يظهرلي كل ال tasks في اليوم
+  // ده و انا اللي هختار الحالة" — one date, see every task relevant to that day regardless of
+  // status, status picked separately via the Status dropdown below. Extended 2026-11-29 (Date
+  // Range Filter project) from a single exact day to an inclusive range: a task matches if its
+  // due_date (a plain `date` column, already "YYYY-MM-DD" — direct string compare, no timezone
+  // conversion needed) falls anywhere in the range, OR it was completed on any day in the range
   // (completed_at, a timestamptz, compared against the browser-local calendar day — same
   // convention as getTodayStr()/isOverdue, not a UTC-day compare, since completed_at would
-  // otherwise drift by the server's UTC offset).
-  const [dateFilter, setDateFilter] = useState<string>('');
+  // otherwise drift by the server's UTC offset). The 7 KPI cards below (Total/Completed/In
+  // Progress/Pending/Overdue/Unassigned/Capacity) all derive from filteredTasks, so they update
+  // live with this filter automatically — no separate wiring needed (owner-confirmed design: a
+  // screen's own KPI cards track that screen's own filter, not a page-wide global one).
+  const [dateRangeFilter, setDateRangeFilter] = useState<DateRangeFilterState | null>(null);
+  const resolvedDateRangeFilter = useMemo(
+    () => (dateRangeFilter ? resolveDateRangeFilter(dateRangeFilter) : null),
+    [dateRangeFilter]
+  );
+
+  // Auto-backfill (Date Range Filter project, owner-confirmed): the Closed column only ever has a
+  // recent rolling window loaded (closedRangeFrom/closedRangeTo below, App.tsx's performance
+  // design) -- picking an older range here must never silently show incomplete/wrong counts, so
+  // widen the loaded window to cover it automatically, reusing the exact same
+  // onLoadClosedTasksInRange the Closed column's own manual picker already calls. Deliberately
+  // depends on resolvedDateRangeFilter alone (not closedRangeFrom/To, which this effect itself
+  // updates) -- including them would re-fire this on every load it triggers.
+  useEffect(() => {
+    if (!resolvedDateRangeFilter || !onLoadClosedTasksInRange) return;
+    if (resolvedDateRangeFilter.start >= closedRangeFrom && resolvedDateRangeFilter.end <= closedRangeTo) return;
+    const widenedFrom = resolvedDateRangeFilter.start < closedRangeFrom ? resolvedDateRangeFilter.start : closedRangeFrom;
+    const widenedTo = resolvedDateRangeFilter.end > closedRangeTo ? resolvedDateRangeFilter.end : closedRangeTo;
+    setClosedRangeLoading(true);
+    onLoadClosedTasksInRange(widenedFrom, widenedTo)
+      .then(() => {
+        setClosedRangeFrom(widenedFrom);
+        setClosedRangeTo(widenedTo);
+      })
+      .finally(() => setClosedRangeLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolvedDateRangeFilter]);
   // Populated whenever selectedTeam is a real department (not 'all', not marketing_manager's
   // synthetic 'Creative' value) — mirrors newTeamAssignees/editTeamAssignees's effect below
   // exactly, fetched via the RPC rather than filtering the local `users` prop since that array is
@@ -1691,11 +1724,19 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       if (quickFilter === 'unassigned' && assigneeIds.length > 0) return false;
       if (quickFilter === 'my_tasks' && t.created_by !== currentUserId && !assigneeIds.includes(currentUserId)) return false;
 
-      // Date filter — every task relevant to that calendar day, any status included: due that day
-      // OR completed that day (an OR of what used to be two separate AND filters).
-      if (dateFilter) {
-        const dueMatch = t.due_date === dateFilter;
-        const completedMatch = !!t.completed_at && toLocalDateStr(t.completed_at) === dateFilter;
+      // Date filter — every task relevant to that date range, any status included: due anywhere
+      // in the range OR completed anywhere in the range (an OR, kept unchanged from the original
+      // single-day version per the owner's explicit decision when this became a range: a separate
+      // Status filter already narrows further, so this stays broad on purpose).
+      if (resolvedDateRangeFilter) {
+        const dueMatch =
+          !!t.due_date && t.due_date >= resolvedDateRangeFilter.start && t.due_date <= resolvedDateRangeFilter.end;
+        const completedMatch =
+          !!t.completed_at &&
+          (() => {
+            const completedDateStr = toLocalDateStr(t.completed_at as string);
+            return completedDateStr >= resolvedDateRangeFilter.start && completedDateStr <= resolvedDateRangeFilter.end;
+          })();
         if (!dueMatch && !completedMatch) return false;
       }
 
@@ -1751,7 +1792,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
   }, [
     userVisibleTasks,
     quickFilter,
-    dateFilter,
+    resolvedDateRangeFilter,
     selectedTeam,
     selectedClient,
     selectedPriority,
@@ -2330,7 +2371,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
   // comment: dragging to reorder has no meaning while the list is sorted by Priority/Status/etc.
   const canReorderTasks =
     quickFilter === 'all' &&
-    !dateFilter &&
+    !dateRangeFilter &&
     selectedTeam === 'all' &&
     selectedClient === 'all' &&
     selectedPriority === 'all' &&
@@ -2818,28 +2859,33 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
             </select>
           </div>
 
-          {/* Date filter — every task relevant to that day (due that day or completed that day),
-              any status. Empty = no filter (the default); filter by status separately below. */}
+          {/* Date Range filter — every task relevant to that range (due in-range or completed
+              in-range), any status. null = no filter (the default); filter by status separately
+              below. Picking a range older than what's loaded for Closed tasks auto-backfills
+              (see the useEffect above resolvedDateRangeFilter is defined near). */}
           <div>
             <label className="text-[11px] font-semibold block mb-1 text-stone-400">Date:</label>
-            <div className="relative">
-              <input
-                type="date"
-                value={dateFilter}
-                onChange={(e) => setDateFilter(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-xl text-xs bg-stone-900/80 border border-stone-800 text-white focus:outline-none focus:border-purple-500 [color-scheme:dark]"
-              />
-              {dateFilter && (
+            {dateRangeFilter ? (
+              <div className="flex items-center gap-1">
+                <DateRangeFilterControl value={dateRangeFilter} onChange={setDateRangeFilter} />
                 <button
                   type="button"
-                  onClick={() => setDateFilter('')}
+                  onClick={() => setDateRangeFilter(null)}
                   aria-label="Clear date filter"
-                  className="absolute left-2 top-1/2 -translate-y-1/2 text-stone-500 hover:text-white"
+                  className="text-stone-500 hover:text-white shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDateRangeFilter(defaultDateRangeFilterState())}
+                className="w-full px-3 py-1.5 rounded-xl text-xs bg-stone-900/80 border border-stone-800 text-left text-stone-400 hover:text-white hover:border-purple-500 focus:outline-none focus:border-purple-500"
+              >
+                Any Date
+              </button>
+            )}
           </div>
 
           {/* Team Filter */}
