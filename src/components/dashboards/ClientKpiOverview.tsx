@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Building2, DollarSign, PauseCircle, TrendingDown, UserPlus, Users } from 'lucide-react';
+import { Building2, DollarSign, HelpCircle, PauseCircle, TrendingDown, UserPlus, Users } from 'lucide-react';
 import { ClientRecord } from '../../types/database';
 import { isCurrentlyActiveClient, isPausedClient } from '../../lib/clientStatus';
 import { ComparisonGranularity, resolveComparisonPeriods } from '../../lib/reportingEngine';
@@ -113,15 +113,25 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
   // Caveat (deliberate, not an oversight): Active/Hold reflect each client's CURRENT status, not
   // their status AS OF that past date -- this schema has no client-status-history table, so an
   // exact historical status breakdown isn't derivable from the data available.
+  //
+  // start_date is nullable in the schema, and BulkClientUploadModal deliberately stores a blank
+  // upload cell as null ("unknown join date") rather than guessing a date nobody entered (see its
+  // own comment on that choice). Such clients can't be placed into -- or excluded from -- any
+  // date-bound bucket above without fabricating a date, so they're counted separately below
+  // (unknownJoinDate) instead of being silently dropped from "Total Clients" as if they didn't
+  // exist. unknownJoinDate is NOT period-bound (there's no date to filter it by) -- it's a
+  // standing data-quality count, same regardless of which period is selected.
   const onboardingStats = useMemo(() => {
     const { start, end } = onboardingPeriod;
     const asOfPeriodEnd = clients.filter((client) => !!client.start_date && client.start_date <= end);
     const newInPeriod = asOfPeriodEnd.filter((client) => (client.start_date as string) >= start);
+    const unknownJoinDate = clients.filter((client) => !client.start_date);
     return {
       totalAsOfEnd: asOfPeriodEnd.length,
       activeAsOfEnd: asOfPeriodEnd.filter(isCurrentlyActiveClient).length,
       holdAsOfEnd: asOfPeriodEnd.filter(isPausedClient).length,
       newInPeriod: newInPeriod.length,
+      unknownJoinDate: unknownJoinDate.length,
     };
   }, [clients, onboardingPeriod]);
 
@@ -224,7 +234,7 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
             )}
           </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <StatTile
             label="Total Clients"
             value={onboardingStats.totalAsOfEnd}
@@ -251,6 +261,12 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
             icon={UserPlus}
             accent="var(--purple-light)"
             caption={`Onboarded ${onboardingPeriod.start} → ${onboardingPeriod.end}`}
+          />
+          <StatTile
+            label="Unknown Join Date"
+            value={onboardingStats.unknownJoinDate}
+            icon={HelpCircle}
+            caption="No start_date on record -- excluded from the counts above"
           />
         </div>
       </div>
