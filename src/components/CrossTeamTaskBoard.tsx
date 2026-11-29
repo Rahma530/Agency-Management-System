@@ -2863,20 +2863,23 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
               in-range), any status. null = no filter (the default); filter by status separately
               below. Picking a range older than what's loaded for Closed tasks auto-backfills
               (see the useEffect above resolvedDateRangeFilter is defined near). */}
-          <div>
+          <div className="min-w-0">
             <label className="text-[11px] font-semibold block mb-1 text-stone-400">Date:</label>
             {dateRangeFilter ? (
-              <div className="flex items-center gap-1">
-                <DateRangeFilterControl value={dateRangeFilter} onChange={setDateRangeFilter} />
-                <button
-                  type="button"
-                  onClick={() => setDateRangeFilter(null)}
-                  aria-label="Clear date filter"
-                  className="text-stone-500 hover:text-white shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              <DateRangeFilterControl
+                value={dateRangeFilter}
+                onChange={setDateRangeFilter}
+                trailing={
+                  <button
+                    type="button"
+                    onClick={() => setDateRangeFilter(null)}
+                    aria-label="Clear date filter"
+                    className="text-stone-500 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                }
+              />
             ) : (
               <button
                 type="button"
