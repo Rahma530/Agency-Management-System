@@ -1,14 +1,29 @@
 import React, { useMemo, useState } from 'react';
-import { Building2, DollarSign, TrendingDown, Users } from 'lucide-react';
+import { Building2, DollarSign, PauseCircle, TrendingDown, UserPlus, Users } from 'lucide-react';
 import { ClientRecord } from '../../types/database';
-import { isCurrentlyActiveClient } from '../../lib/clientStatus';
+import { isCurrentlyActiveClient, isPausedClient } from '../../lib/clientStatus';
 import { ComparisonGranularity, resolveComparisonPeriods } from '../../lib/reportingEngine';
+import { getTodayStr } from '../../lib/employeeWork';
 
 const CHURN_GRANULARITY_OPTIONS: { value: ComparisonGranularity; label: string }[] = [
   { value: 'monthly', label: 'Monthly' },
   { value: 'quarterly', label: 'Quarterly' },
   { value: 'yearly', label: 'Yearly' },
 ];
+
+type OnboardingPeriodMode = 'month' | 'range';
+
+const getCurrentMonthStr = (): string => getTodayStr().slice(0, 7); // YYYY-MM, browser-local
+
+// day 0 of "next month" rolls back to the last day of the target month -- avoids a per-month
+// days-in-month lookup table.
+const monthBounds = (monthStr: string): { start: string; end: string } => {
+  const [yearStr, monthNumStr] = monthStr.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthNumStr);
+  const lastDay = new Date(year, month, 0).getDate();
+  return { start: `${monthStr}-01`, end: `${monthStr}-${String(lastDay).padStart(2, '0')}` };
+};
 
 const StatTile: React.FC<{
   label: string;
@@ -77,8 +92,42 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
     };
   }, [clients, churnGranularity]);
 
+  const [onboardingMode, setOnboardingMode] = useState<OnboardingPeriodMode>('month');
+  const [onboardingMonth, setOnboardingMonth] = useState<string>(getCurrentMonthStr());
+  const [onboardingRangeStart, setOnboardingRangeStart] = useState<string>(
+    () => monthBounds(getCurrentMonthStr()).start
+  );
+  const [onboardingRangeEnd, setOnboardingRangeEnd] = useState<string>(
+    () => monthBounds(getCurrentMonthStr()).end
+  );
+
+  const onboardingPeriod = useMemo(
+    () => (onboardingMode === 'month' ? monthBounds(onboardingMonth) : { start: onboardingRangeStart, end: onboardingRangeEnd }),
+    [onboardingMode, onboardingMonth, onboardingRangeStart, onboardingRangeEnd]
+  );
+
+  // "New Clients" = onboarded (start_date) inside the selected period. "Total/Active/Hold" are
+  // the client base as of the period's end date (every client onboarded on or before that date),
+  // so the 4 numbers read as one coherent snapshot: "this is where the client base stood by the
+  // end of <period>, and this many of them joined during it."
+  // Caveat (deliberate, not an oversight): Active/Hold reflect each client's CURRENT status, not
+  // their status AS OF that past date -- this schema has no client-status-history table, so an
+  // exact historical status breakdown isn't derivable from the data available.
+  const onboardingStats = useMemo(() => {
+    const { start, end } = onboardingPeriod;
+    const asOfPeriodEnd = clients.filter((client) => !!client.start_date && client.start_date <= end);
+    const newInPeriod = asOfPeriodEnd.filter((client) => (client.start_date as string) >= start);
+    return {
+      totalAsOfEnd: asOfPeriodEnd.length,
+      activeAsOfEnd: asOfPeriodEnd.filter(isCurrentlyActiveClient).length,
+      holdAsOfEnd: asOfPeriodEnd.filter(isPausedClient).length,
+      newInPeriod: newInPeriod.length,
+    };
+  }, [clients, onboardingPeriod]);
+
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
       <StatTile
         label="Monthly Recurring Revenue"
         value={`${mrr.toLocaleString()} SAR`}
@@ -121,6 +170,88 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
               {option.label}
             </button>
           ))}
+        </div>
+      </div>
+    </div>
+
+      <div className="p-4 rounded-xl bg-stone-900/60 border border-stone-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <span className="text-[11px] font-semibold text-stone-400">Client Onboarding</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => setOnboardingMode('month')}
+                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
+                  onboardingMode === 'month' ? 'bg-purple-600/40 text-white' : 'text-stone-500 hover:text-white'
+                }`}
+              >
+                Month
+              </button>
+              <button
+                onClick={() => setOnboardingMode('range')}
+                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
+                  onboardingMode === 'range' ? 'bg-purple-600/40 text-white' : 'text-stone-500 hover:text-white'
+                }`}
+              >
+                Custom Range
+              </button>
+            </div>
+            {onboardingMode === 'month' ? (
+              <input
+                type="month"
+                value={onboardingMonth}
+                onChange={(e) => e.target.value && setOnboardingMonth(e.target.value)}
+                className="bg-stone-950 border border-stone-800 rounded px-2 py-1 text-[11px] text-stone-200"
+              />
+            ) : (
+              <div className="flex items-center gap-1">
+                <input
+                  type="date"
+                  value={onboardingRangeStart}
+                  max={onboardingRangeEnd}
+                  onChange={(e) => e.target.value && setOnboardingRangeStart(e.target.value)}
+                  className="bg-stone-950 border border-stone-800 rounded px-2 py-1 text-[11px] text-stone-200"
+                />
+                <span className="text-stone-600 text-[10px]">to</span>
+                <input
+                  type="date"
+                  value={onboardingRangeEnd}
+                  min={onboardingRangeStart}
+                  onChange={(e) => e.target.value && setOnboardingRangeEnd(e.target.value)}
+                  className="bg-stone-950 border border-stone-800 rounded px-2 py-1 text-[11px] text-stone-200"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <StatTile
+            label="Total Clients"
+            value={onboardingStats.totalAsOfEnd}
+            icon={Users}
+            caption={`Onboarded on/before ${onboardingPeriod.end}`}
+          />
+          <StatTile
+            label="Active"
+            value={onboardingStats.activeAsOfEnd}
+            icon={Building2}
+            accent="var(--roas-good)"
+            caption="Current status, of the above"
+          />
+          <StatTile
+            label="Hold"
+            value={onboardingStats.holdAsOfEnd}
+            icon={PauseCircle}
+            accent="var(--lilac)"
+            caption="Paused, current status"
+          />
+          <StatTile
+            label="New Clients"
+            value={onboardingStats.newInPeriod}
+            icon={UserPlus}
+            accent="var(--purple-light)"
+            caption={`Onboarded ${onboardingPeriod.start} → ${onboardingPeriod.end}`}
+          />
         </div>
       </div>
     </div>
