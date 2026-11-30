@@ -8587,11 +8587,13 @@ export default function App() {
               </button>
             )}
             {canAccessTestIdentityLauncher && usersLoadedFromSupabase && (
-              <OpenTestSessionsPanel
-                fetchOpenSessions={fetchOpenTestSessions}
-                onCloseSession={closeTestIdentitySession}
-                resolveRequesterName={(userId) => users.find((u) => u.id === userId)?.name || userId}
-              />
+              <div className="hidden md:block">
+                <OpenTestSessionsPanel
+                  fetchOpenSessions={fetchOpenTestSessions}
+                  onCloseSession={closeTestIdentitySession}
+                  resolveRequesterName={(userId) => users.find((u) => u.id === userId)?.name || userId}
+                />
+              </div>
             )}
             {/* زر النشاط الحي للمديرين — hidden below md: a desk-admin convenience, not essential mobile nav.
                 Also shown to the four team-lead roles, who get their own team-scoped feed (task
@@ -9086,6 +9088,20 @@ export default function App() {
                   <div className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse border border-emerald-500 shrink-0" />
                   <span className="flex-1 text-left">Live Activity Feed ⚡</span>
                 </button>
+              </div>
+            )}
+
+            {/* Open Test Sessions safety net — mobile drawer. This is NOT a desk-admin convenience
+                like the two buttons above (hidden md:block); it is how a leaked synthetic test
+                session gets closed, so unlike them it must be reachable on every screen size, not
+                just desktop. Desktop keeps its own header copy (wrapped in hidden md:block above). */}
+            {canAccessTestIdentityLauncher && usersLoadedFromSupabase && (
+              <div className="md:hidden mt-2 pt-2 border-t" style={{ borderColor: 'var(--border-soft)' }}>
+                <OpenTestSessionsPanel
+                  fetchOpenSessions={fetchOpenTestSessions}
+                  onCloseSession={closeTestIdentitySession}
+                  resolveRequesterName={(userId) => users.find((u) => u.id === userId)?.name || userId}
+                />
               </div>
             )}
           </nav>

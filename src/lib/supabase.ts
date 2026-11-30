@@ -687,6 +687,42 @@ function createSanitizedFetch(apiKey: string): typeof fetch {
   };
 }
 
+/**
+ * Root cause of a reported data leak: TestIdentityLauncher.tsx's generated sign-in link is a
+ * real Supabase magic link (type=magiclink). @supabase/supabase-js defaults to
+ * `detectSessionInUrl: true`, so the moment that link's redirect lands on this app in a NEW
+ * browser tab, auth-js silently exchanges the token and persists the resulting session to
+ * localStorage under its default key — the SAME key every other tab of this same browser/origin
+ * also reads. auth-js additionally listens for the `storage` event (its own multi-tab sign-out
+ * sync feature) in every tab, so the ORIGINAL admin tab picks up that localStorage write a moment
+ * later and silently swaps its own in-memory session to the synthetic test identity too —
+ * exactly the "close session disappeared / it turned into the same test session" behavior
+ * reported, and it happens whether or not the admin remembers to open the link in a private tab.
+ *
+ * Fix: detect, synchronously and before createClient() below ever runs, whether THIS tab is
+ * landing fresh from that specific magic link, and if so give it its own sessionStorage-backed
+ * client under a distinct storage key instead of the shared localStorage one. sessionStorage is
+ * never shared between tabs (even same-origin) and never fires the cross-tab `storage` event, so
+ * that tab's test-identity session is fully contained to itself — it can't leak into, or be
+ * leaked into by, any other tab — while still behaving normally (refresh-safe, auto-refreshing)
+ * for the lifetime of that one tab.
+ *
+ * Scoped deliberately narrow: this only ever matches a tab whose URL still carries
+ * `type=magiclink` right now. Password login (EmployeeLogin.tsx/ClientPortalLogin.tsx) never
+ * produces this. Recovery (`type=recovery`) and invite (`?verify=`) links have their own,
+ * separately handled flows in App.tsx/InvitePage.tsx and are untouched here. Impersonation
+ * (handleStartImpersonation in App.tsx) also uses type 'magiclink', but via a direct verifyOtp()
+ * call fired from a button click inside an already-open admin tab — never a URL landing — so it
+ * can never match this check either.
+ */
+function isLandingFromTestIdentityMagicLink(): boolean {
+  try {
+    return window.location.hash.includes('type=magiclink') || window.location.search.includes('type=magiclink');
+  } catch {
+    return false;
+  }
+}
+
 function getRawSupabase(): SupabaseClient {
   if (!rawClientInstance) {
     const rawUrl = viteEnv.VITE_SUPABASE_URL as string | undefined;
@@ -695,12 +731,22 @@ function getRawSupabase(): SupabaseClient {
     const targetUrl = isSupabaseConfigured() ? sanitizeSupabaseUrl(rawUrl) : DEFAULT_URL;
     const targetKey = isSupabaseConfigured() ? sanitizeSupabaseKey(rawKey) : DEFAULT_KEY;
 
-    try {
-      rawClientInstance = createClient(targetUrl, targetKey, {
-        auth: {
+    const isTestIdentityTab = isLandingFromTestIdentityMagicLink();
+    const authOptions = isTestIdentityTab
+      ? {
           persistSession: true,
           autoRefreshToken: true,
-        },
+          storage: window.sessionStorage,
+          storageKey: 'sb-test-identity-auth-token',
+        }
+      : {
+          persistSession: true,
+          autoRefreshToken: true,
+        };
+
+    try {
+      rawClientInstance = createClient(targetUrl, targetKey, {
+        auth: authOptions,
         global: {
           fetch: createSanitizedFetch(targetKey),
         },
