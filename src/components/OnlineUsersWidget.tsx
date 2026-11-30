@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
-import { UserRecord, TaskRecord, ClientRecord } from '../types/database';
+import { UserRecord, TaskRecord, ClientRecord, TaskAssigneeRecord } from '../types/database';
 import { X, Mail, Shield } from 'lucide-react';
 import { EmployeeProfileModal } from './EmployeeProfileModal';
 
 interface OnlineUsersWidgetProps {
   users: UserRecord[];
   tasks: TaskRecord[];
+  // Passed straight through to EmployeeProfileModal — see that component's own comment. Without
+  // this, the modal's assignee filter fell back to the legacy single `assigned_to` column, which
+  // misses any employee added as a second-or-later assignee on a task.
+  taskAssignees: Pick<TaskAssigneeRecord, 'task_id' | 'user_id'>[];
   clients: ClientRecord[];
   onlineUserIds: string[];
   // `tasks` only carries each employee's own CLOSED tasks from App.tsx's recent default window
@@ -20,6 +24,7 @@ interface OnlineUsersWidgetProps {
 export const OnlineUsersWidget: React.FC<OnlineUsersWidgetProps> = ({
   users,
   tasks,
+  taskAssignees,
   clients,
   onlineUserIds,
   onEnsureUserDeliveredTasksLoaded,
@@ -163,6 +168,7 @@ export const OnlineUsersWidget: React.FC<OnlineUsersWidgetProps> = ({
         <EmployeeProfileModal
           user={selectedEmployee}
           tasks={tasks}
+          taskAssignees={taskAssignees}
           clients={clients}
           onClose={() => setSelectedEmployee(null)}
         />
