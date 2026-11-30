@@ -241,6 +241,7 @@ interface ClientDashboardProps {
   onApproveReport?: (reportId: string) => Promise<void>;
   clientPortalUser?: ClientPortalUserRecord | null;
   onCreatePortalLogin?: (clientId: string, email: string) => Promise<void>;
+  onRemovePortalLogin?: (clientId: string) => Promise<void>;
   meetings?: MeetingRecord[];
   onUploadMeetingRecording?: (clientId: string, meetingDate: string, file: File) => Promise<void>;
   onSaveMeetingNotes?: (
@@ -362,6 +363,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   onApproveReport,
   clientPortalUser,
   onCreatePortalLogin,
+  onRemovePortalLogin,
   meetings = [],
   onUploadMeetingRecording,
   onSaveMeetingNotes,
@@ -423,6 +425,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [reopenDateInput, setReopenDateInput] = useState(getLocalCalendarDate);
   const [reopenValidationError, setReopenValidationError] = useState('');
   const [isCreatePortalLoginOpen, setIsCreatePortalLoginOpen] = useState(false);
+  const [isRemovingPortalLogin, setIsRemovingPortalLogin] = useState(false);
   const [reportMode, setReportMode] = useState<ReportMode>('comparison');
   const [reportGranularity, setReportGranularity] = useState<ComparisonGranularity | 'custom'>('monthly');
   const [customCurrentRange, setCustomCurrentRange] = useState<DateRange>({ start: '', end: '' });
@@ -2733,6 +2736,28 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                         className="text-xs px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-bold transition-all"
                       >
                         Create Portal Login
+                      </button>
+                    )}
+                    {canEditAM && onRemovePortalLogin && clientPortalUser && (
+                      <button
+                        disabled={isRemovingPortalLogin}
+                        onClick={async () => {
+                          const confirmMessage = clientPortalUser.auth_id
+                            ? `Remove the Active portal login for "${client.name}" (${clientPortalUser.email})? The client will immediately lose access and won't be able to sign back in with it. You can create a new login afterward.`
+                            : `Remove the pending portal invite for "${client.name}" (${clientPortalUser.email})? You can create a new one afterward.`;
+                          if (!window.confirm(confirmMessage)) return;
+                          setIsRemovingPortalLogin(true);
+                          try {
+                            await onRemovePortalLogin(client.id);
+                          } catch (err) {
+                            window.alert(err instanceof Error ? err.message : 'Could not remove the portal login.');
+                          } finally {
+                            setIsRemovingPortalLogin(false);
+                          }
+                        }}
+                        className="text-xs px-2.5 py-1 rounded bg-red-900/40 hover:bg-red-900/60 text-red-300 hover:text-red-200 font-bold transition-all disabled:opacity-50"
+                      >
+                        {isRemovingPortalLogin ? 'Removing...' : 'Remove Portal Login'}
                       </button>
                     )}
                   </div>
