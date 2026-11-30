@@ -45,7 +45,12 @@ comment on column public.daily_logs.client_visible_note is
 -- minus summary_text (replaced by client_visible_note), minus any row resolved to the
 -- account_management department.
 -- ----------------------------------------------------------------------------
-create or replace function public.portal_get_daily_work(p_from date default null, p_to date default null)
+-- Postgres refuses CREATE OR REPLACE when the returned row shape itself changes (summary_text ->
+-- client_visible_note here), even though the function name/args are unchanged -- an explicit drop
+-- is required first.
+drop function if exists public.portal_get_daily_work(date, date);
+
+create function public.portal_get_daily_work(p_from date default null, p_to date default null)
 returns table (
   log_id text,
   work_date date,
@@ -110,7 +115,9 @@ grant execute on function public.portal_get_daily_work(date, date) to authentica
 -- access.sql). Identical change: client_visible_note instead of summary_text, account_management
 -- excluded.
 -- ----------------------------------------------------------------------------
-create or replace function public.portal_get_daily_work_by_slug(p_slug text, p_from date default null, p_to date default null)
+drop function if exists public.portal_get_daily_work_by_slug(text, date, date);
+
+create function public.portal_get_daily_work_by_slug(p_slug text, p_from date default null, p_to date default null)
 returns table (
   log_id text,
   work_date date,
