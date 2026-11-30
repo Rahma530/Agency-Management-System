@@ -8696,6 +8696,7 @@ export default function App() {
               <OnlineUsersWidget
                 users={users}
                 tasks={tasks}
+                taskAssignees={taskAssignees}
                 clients={clients}
                 onlineUserIds={onlineUserIds}
                 onEnsureUserDeliveredTasksLoaded={ensureClosedTasksForUser}

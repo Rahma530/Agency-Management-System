@@ -1,13 +1,24 @@
 import React from 'react';
-import { UserRecord, TaskRecord, ClientRecord } from '../types/database';
+import { UserRecord, TaskRecord, ClientRecord, TaskAssigneeRecord } from '../types/database';
 import { X, Mail, Shield, CheckCircle2, Clock, PlayCircle, Users } from 'lucide-react';
 import { getRoleInfo } from '../data/roles';
-import { isTaskDone } from '../lib/taskLifecycle';
+import { isTaskDone, resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { createPortal } from 'react-dom';
 
 interface EmployeeProfileModalProps {
   user: UserRecord;
   tasks: TaskRecord[];
+  // Real multi-assignee membership (see resolveTaskAssigneeIds in lib/taskLifecycle.ts). Bug fix
+  // (2026-11-30, reported by Rahma: a UI Designer's tasks weren't showing in her own profile to
+  // Head of Technical): this modal used to filter by `t.assigned_to === user.id` alone, which only
+  // ever reflects the OLDEST still-current assignee on a task (tasks.assigned_to is recomputed by
+  // a DB trigger as min(created_at) over task_assignees — see
+  // supabase/migrations/20261105000000_task_assignees_rpcs.sql). Any employee added as a SECOND or
+  // later assignee (e.g. a designer added onto a task the AM/creator is already on) was silently
+  // invisible here, in every status column, not just Completed. Every other caller in the codebase
+  // (App.tsx, CapacityManagement.tsx, MyWorkHub.tsx, DailyOperationsModule.tsx, CrossTeamTaskBoard.tsx)
+  // already goes through resolveTaskAssigneeIds for this reason; this modal was the one place missed.
+  taskAssignees: Pick<TaskAssigneeRecord, 'task_id' | 'user_id'>[];
   clients: ClientRecord[];
   onClose: () => void;
 }
@@ -15,13 +26,16 @@ interface EmployeeProfileModalProps {
 export const EmployeeProfileModal: React.FC<EmployeeProfileModalProps> = ({
   user,
   tasks,
+  taskAssignees,
   clients,
   onClose,
 }) => {
   const roleInfo = getRoleInfo(user.role);
 
-  // Filter Data
-  const assignedTasks = tasks.filter((t) => t.assigned_to === user.id);
+  // Filter Data — real assignee membership, not just the legacy single-assignee mirror column.
+  const assignedTasks = tasks.filter((t) =>
+    resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(user.id)
+  );
   const todoTasks = assignedTasks.filter((t) => t.status === 'todo');
   const inProgressTasks = assignedTasks.filter((t) => t.status === 'in_progress');
   const reviewTasks = assignedTasks.filter((t) => t.status === 'review');
