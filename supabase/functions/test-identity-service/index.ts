@@ -185,18 +185,27 @@ Deno.serve(async (req) => {
     // 'client' is not a public.users role at all — it is the Client Portal, which (since
     // 20270214000000_client_portal_slug_access.sql) needs no Supabase Auth account to test: a
     // synthetic clients row with a portal_slug set IS a working test session, same bearer-token
-    // model as the real "Portal Link" feature uses. No synthetic Auth user, no public.users row,
-    // no magic link — just the client row (cleaned up by the exact same cleanup_test_identity_
-    // session() call as every other role, since it already accepts a null p_user_id/p_task_id).
+    // model as the real "Portal Link" feature uses. No Auth account, no magic link.
+    //
+    // Unlike the staff-role branch below, this also seeds enough sample data (daily work across
+    // three departments/days, one performance comparison, one filed report) that the portal
+    // isn't just empty states — otherwise there is nothing to actually look at. One synthetic
+    // staff row is still created (no auth_id — it never signs in, it only exists to satisfy
+    // daily_logs/tasks/reports' NOT NULL author columns); everything it authors is cleaned up by
+    // the exact same cleanup_test_identity_session() call every other role already uses, which
+    // deletes by client_id/user_id ownership, not by an is_test flag — client_comparisons has no
+    // is_test column at all, and is still caught this way.
     if (targetRole === 'client') {
       const shortId = crypto.randomUUID().replace(/-/g, '');
       const syntheticClientId = `test-clt-${shortId}`;
+      const syntheticUserId = `test-usr-${shortId}`;
       // Same 32-hex-char shape portal_rotate_slug() generates — this writes the column directly
       // (via the service-role client, which bypasses RLS) rather than calling that RPC, since
       // portal_rotate_slug() is granted to `authenticated` only and checks app_user_role() off
       // auth.uid() — neither of which a service-role call from here has.
       const slug = crypto.randomUUID().replace(/-/g, '');
-      const label = `Test Identity — client (${new Date().toISOString().slice(0, 10)})`;
+      const today = new Date().toISOString().slice(0, 10);
+      const label = `Test Identity — client (${today})`;
 
       const { error: clientInsertError } = await admin.from('clients').insert({
         id: syntheticClientId,
@@ -204,19 +213,151 @@ Deno.serve(async (req) => {
         status: 'active',
         is_test: true,
         portal_slug: slug,
+        services: ['seo', 'social_media', 'media_buying'],
       });
       if (clientInsertError) {
         return response({ error: `Could not create synthetic test data: ${clientInsertError.message}` }, 500);
       }
 
+      // No auth_id — same "pending employee" shape public.users already allows — this row is
+      // only ever referenced by foreign keys below, never signed in.
+      const { error: userInsertError } = await admin.from('users').insert({
+        id: syntheticUserId,
+        name: label,
+        role: 'am_agent',
+        team: 'Account Management',
+        is_test_identity: true,
+      });
+      if (userInsertError) {
+        await admin.from('clients').delete().eq('id', syntheticClientId);
+        return response({ error: `Could not create synthetic test data: ${userInsertError.message}` }, 500);
+      }
+
+      // Three sample tasks, one per department actually shown in the portal's Daily Work feed —
+      // task.team (not the single synthetic user's team) is what portal_get_daily_work_by_slug
+      // resolves the department from, so this is what makes the feed show three departments
+      // instead of one.
+      const taskSpecs = [
+        { team: 'SEO', title: 'Monthly SEO content batch' },
+        { team: 'Social Media', title: 'Weekly content calendar execution' },
+        { team: 'Media Buying', title: 'Campaign optimization pass' },
+      ];
+      const taskIds: string[] = [];
+      for (const [index, spec] of taskSpecs.entries()) {
+        const taskId = `test-tsk-${shortId}-${index}`;
+        const { error: taskInsertError } = await admin.from('tasks').insert({
+          id: taskId,
+          client_id: syntheticClientId,
+          title: spec.title,
+          description: `${spec.title} — sample data for a Testing Portal Client Portal session.`,
+          assigned_to: syntheticUserId,
+          created_by: syntheticUserId,
+          team: spec.team,
+          status: 'completed',
+          due_date: today,
+          priority: 'medium',
+          is_test: true,
+        });
+        if (taskInsertError) {
+          await admin.from('clients').delete().eq('id', syntheticClientId);
+          await admin.from('users').delete().eq('id', syntheticUserId);
+          return response({ error: `Could not create synthetic test data: ${taskInsertError.message}` }, 500);
+        }
+        taskIds.push(taskId);
+      }
+
+      // Three daily_logs entries, one per task/department, on three different days — this is
+      // what the "Your Daily Work" feed actually reads (see portal_get_daily_work_by_slug).
+      // is_test set explicitly: the force_is_test_from_caller trigger only stamps it for a real
+      // authenticated session (auth.uid() is not null) — a service-role insert like this one is
+      // deliberately left alone by that trigger, so it must be set here.
+      const logSummaries = [
+        'Published this month\'s SEO content batch and submitted the on-page checklist for review.',
+        'Executed the week\'s social media calendar across all channels and tracked engagement.',
+        'Reviewed campaign performance and adjusted targeting for the next optimization cycle.',
+      ];
+      for (const [index, taskId] of taskIds.entries()) {
+        const logDate = new Date(Date.now() - index * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const { error: logInsertError } = await admin.from('daily_logs').insert({
+          id: `test-log-${shortId}-${index}`,
+          user_id: syntheticUserId,
+          date: logDate,
+          summary_text: logSummaries[index],
+          linked_task_ids: [taskId],
+          client_id: syntheticClientId,
+          is_test: true,
+        });
+        if (logInsertError) {
+          await admin.from('clients').delete().eq('id', syntheticClientId);
+          await admin.from('users').delete().eq('id', syntheticUserId);
+          return response({ error: `Could not create synthetic test data: ${logInsertError.message}` }, 500);
+        }
+      }
+
+      // One performance comparison (current vs. previous month) across the three services, so
+      // "Performance & Comparisons" has something to render instead of its empty state.
+      const now = new Date();
+      const periodCurrent = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+      const prevMonthDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+      const periodPrevious = `${prevMonthDate.getUTCFullYear()}-${String(prevMonthDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      const comparisonId = `test-cmp-${shortId}`;
+      const { error: comparisonInsertError } = await admin.from('client_comparisons').insert({
+        id: comparisonId,
+        client_id: syntheticClientId,
+        row_kind: 'comparison',
+        period_current: periodCurrent,
+        period_previous: periodPrevious,
+        metrics_current: {
+          media_buying: { spend: 15000, roas: 3.8, conversions: 210, cpa: 71.4 },
+          social_media: { reach: 125000, engagement_rate: 4.2, follower_growth: 860 },
+          seo: { completed_tasks: 18, on_time_rate: 92, organic_traffic: 9400, keywords_top10_count: 27, backlinks_acquired: 14 },
+        },
+        metrics_previous: {
+          media_buying: { spend: 13200, roas: 3.3, conversions: 180, cpa: 73.3 },
+          social_media: { reach: 108000, engagement_rate: 3.7, follower_growth: 640 },
+          seo: { completed_tasks: 15, on_time_rate: 87, organic_traffic: 8200, keywords_top10_count: 22, backlinks_acquired: 9 },
+        },
+        ai_recommendations_text: 'Sample AI recommendation text for a Testing Portal Client Portal session — illustrates where a real comparison\'s recommendations would appear.',
+      });
+      if (comparisonInsertError) {
+        await admin.from('clients').delete().eq('id', syntheticClientId);
+        await admin.from('users').delete().eq('id', syntheticUserId);
+        return response({ error: `Could not create synthetic test data: ${comparisonInsertError.message}` }, 500);
+      }
+
+      // One filed report tied to that comparison, so "Reports" has something to list too.
+      const periodStart = `${periodCurrent}-01`;
+      const nextMonthDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+      const periodEndExclusive = `${nextMonthDate.getUTCFullYear()}-${String(nextMonthDate.getUTCMonth() + 1).padStart(2, '0')}-01`;
+      const { error: reportInsertError } = await admin.from('reports').insert({
+        id: `test-rpt-${shortId}`,
+        client_id: syntheticClientId,
+        type: 'client',
+        period: periodCurrent,
+        period_start: periodStart,
+        period_end_exclusive: periodEndExclusive,
+        generated_by: syntheticUserId,
+        comparison_id: comparisonId,
+        status: 'final',
+        is_test: true,
+      });
+      if (reportInsertError) {
+        await admin.from('clients').delete().eq('id', syntheticClientId);
+        await admin.from('users').delete().eq('id', syntheticUserId);
+        return response({ error: `Could not create synthetic test data: ${reportInsertError.message}` }, 500);
+      }
+
       const { data: session, error: sessionInsertError } = await admin.from('test_sessions').insert({
         requested_by: requester.id,
+        synthetic_user_id: syntheticUserId,
         synthetic_client_id: syntheticClientId,
+        synthetic_task_id: taskIds[0],
         target_role: 'client',
         description,
       }).select('id, expires_at').single();
       if (sessionInsertError || !session) {
         await admin.from('clients').delete().eq('id', syntheticClientId);
+        await admin.from('users').delete().eq('id', syntheticUserId);
         return response({ error: 'Could not log the test session; nothing was created.' }, 500);
       }
 
