@@ -18,6 +18,7 @@ import {
 import { getRoleInfo } from '../data/roles';
 import {
   getActiveCustomRole,
+  getAllActiveCustomRoleIds,
   getCustomRoleDepartmentId,
   getCustomRoleDepartmentPeerIds,
   getSharedResourceCustomRoleIds,
@@ -234,7 +235,19 @@ export function isEmployeeAccessibleUnderRLS(
 /**
  * Returns the exact list of allowed roles for a given viewer role
  */
-export function getAllowedEmployeeRolesUnderRLS(viewerRole: UserRole): UserRole[] {
+export function getAllowedEmployeeRolesUnderRLS(viewerRole: UserRole): string[] {
+  // Bug fix (2026-11-30, reported by Rahma): a ui_designer custom-role employee (Shimaa) was
+  // missing from the Task Board's Employee filter dropdown for head_of_technical under "All
+  // Teams" (the default team selection) — this function's executive/head_of_technical branch was
+  // a pure pre-custom-roles-era hardcoded list of the 19 built-in UserRole literals, structurally
+  // unable to include a custom role id like 'ui_designer'. employee_visible() (the real RLS) has
+  // always granted executive/head_of_technical unconditional visibility of every employee
+  // regardless of role, custom or built-in — this mirror just never caught up. The "Unmatched
+  // (custom) role" fallback branch below this function already pulls custom role ids in via
+  // getSharedResourceCustomRoleIds()/getCustomRoleDepartmentPeerIds() for every OTHER viewer role;
+  // this was the one branch missed. Selecting a real department (e.g. "Creative & Design") was
+  // already unaffected — that path goes through the assignable_employees() RPC instead, which was
+  // never role-restricted.
   if (viewerRole === 'executive' || viewerRole === 'head_of_technical') {
     return [
       'executive',
@@ -258,6 +271,7 @@ export function getAllowedEmployeeRolesUnderRLS(viewerRole: UserRole): UserRole[
       'ai_engineer',
       'marketing_manager',
       'head_of_sales',
+      ...getAllActiveCustomRoleIds(),
     ];
   }
 
