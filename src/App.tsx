@@ -5517,6 +5517,44 @@ export default function App() {
     showNotification(`Portal invite sent to ${email} for "${client?.name || clientId}".`);
   };
 
+  // 2b-3. Remove a Client Portal login (Pending or Active): same error-shaping pattern as
+  // invokeImpersonation/invokeTestIdentityAction above, against the separate
+  // client-portal-login-remove function. Needed because an Active login's auth.users account
+  // can only be deleted with the service-role key — see that function's own header comment for
+  // why this isn't just a table delete from here.
+  const handleRemovePortalLogin = async (clientId: string): Promise<void> => {
+    const { data, error } = await supabaseRaw.functions.invoke('client-portal-login-remove', {
+      body: { clientId },
+    });
+    if (error) {
+      const context = error.context;
+      const status = context instanceof Response ? context.status : undefined;
+      let detail: string | undefined;
+      if (context instanceof Response) {
+        try {
+          const body: unknown = await context.clone().json();
+          if (body && typeof body === 'object') {
+            const value = (body as Record<string, unknown>).error ?? (body as Record<string, unknown>).message;
+            if (typeof value === 'string') detail = value;
+          }
+        } catch { /* A gateway error may not have a JSON body. */ }
+      }
+      console.error('Client portal login removal request failed:', {
+        status, detail, errorName: error.name, errorMessage: error.message,
+      });
+      throw new Error(status
+        ? `Request failed (HTTP ${status}): ${detail || error.message}`
+        : `Request failed before an HTTP response: ${error.message}`);
+    }
+
+    setClientPortalUsers((prev) => prev.filter((pu) => pu.client_id !== clientId));
+    const client = clients.find((c) => c.id === clientId);
+    const removedCount = (data as { removed?: number } | null)?.removed ?? 0;
+    showNotification(removedCount > 0
+      ? `Portal login removed for "${client?.name || clientId}".`
+      : `"${client?.name || clientId}" had no portal login to remove.`);
+  };
+
   // 2c. Mark a client as viewed by its assigned AM Team Lead (clears the "New" indicator)
   const handleMarkClientViewedByAMLead = async (clientId: string) => {
     const viewedAt = new Date().toISOString();
@@ -9259,6 +9297,7 @@ export default function App() {
                     platformConnections={platformConnections}
                     onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                     onCreatePortalLogin={handleCreatePortalLogin}
+                    onRemovePortalLogin={handleRemovePortalLogin}
                     clientContracts={clientContracts}
                     onUploadClientContract={handleUploadClientContract}
                     onDeleteClientContract={handleDeleteClientContract}
@@ -9347,6 +9386,7 @@ export default function App() {
                     platformConnections={platformConnections}
                     onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                     onCreatePortalLogin={handleCreatePortalLogin}
+                    onRemovePortalLogin={handleRemovePortalLogin}
                     clientContracts={clientContracts}
                     onUploadClientContract={handleUploadClientContract}
                     onDeleteClientContract={handleDeleteClientContract}
@@ -9440,6 +9480,7 @@ export default function App() {
                     onGenerateMonthlyReportDraft={handleGenerateMonthlyReportDraft}
                     onApproveReport={handleApproveReport}
                     onCreatePortalLogin={handleCreatePortalLogin}
+                    onRemovePortalLogin={handleRemovePortalLogin}
                     meetings={meetings}
                     onUploadMeetingRecording={handleUploadMeetingRecording}
                     onSaveMeetingNotes={handleSaveMeetingNotes}
@@ -9540,6 +9581,7 @@ export default function App() {
                   onGenerateMonthlyReportDraft={handleGenerateMonthlyReportDraft}
                   onApproveReport={handleApproveReport}
                   onCreatePortalLogin={handleCreatePortalLogin}
+                  onRemovePortalLogin={handleRemovePortalLogin}
                   platformConnections={platformConnections}
                   onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                   onUpdatePaymentTracking={handleUpdatePaymentTracking}
@@ -9785,6 +9827,7 @@ export default function App() {
                   onGenerateMonthlyReportDraft={handleGenerateMonthlyReportDraft}
                   onApproveReport={handleApproveReport}
                   onCreatePortalLogin={handleCreatePortalLogin}
+                  onRemovePortalLogin={handleRemovePortalLogin}
                   platformConnections={platformConnections}
                   onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                   isLoading={loading}
