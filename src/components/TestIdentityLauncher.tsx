@@ -8,11 +8,15 @@ import { Copy, Check, X } from 'lucide-react';
 // clients or tasks, however elevated the chosen role is. Close the session the moment testing is
 // done; the synthetic identity and its data are deleted immediately, not just marked inactive.
 //
-// Scoped to the 19 built-in roles only (matches users_role_valid_guard() in
-// supabase/migrations/20261101500000_users_role_validation_trigger.sql) — a custom
+// Scoped to the 19 built-in roles (matches users_role_valid_guard() in
+// supabase/migrations/20261101500000_users_role_validation_trigger.sql) plus 'client' (the
+// Client Portal — not a public.users role at all, handled as a special case by
+// test-identity-service's 'create' action: no Auth account, just a synthetic client with a
+// portal_slug, same bearer-token model as the real "Portal Link" feature). A custom
 // (department-system) role is not yet supported here, same deferred scope as the migration
 // itself.
 const TESTABLE_ROLES: { value: string; label: string }[] = [
+  { value: 'client', label: 'Client (Client Portal — no login needed)' },
   { value: 'executive', label: 'Executive Management (C-Level)' },
   { value: 'head_of_technical', label: 'Head of Technical' },
   { value: 'sales', label: 'Sales' },
@@ -101,9 +105,10 @@ export function TestIdentityLauncher({ onClose, onCreate, onCloseSession }: Prop
           <>
             <div className="mt-3 rounded-lg border border-purple-600/60 bg-purple-950/40 p-3 text-xs text-purple-200">
               <p>
-                Creates a synthetic identity with the role below, plus one synthetic test client and
-                task — never any real data. Opening the link signs in as that identity. Click
-                "Close Session Now" the moment you're done to delete it immediately.
+                {targetRole === 'client'
+                  ? 'Creates one synthetic test client with its own Portal Link — never any real data, no login needed at all. Opening the link goes straight to that test client\'s portal, exactly like the real "Portal Link" feature.'
+                  : 'Creates a synthetic identity with the role below, plus one synthetic test client and task — never any real data. Opening the link signs in as that identity.'}
+                {' '}Click "Close Session Now" the moment you're done to delete it immediately.
               </p>
             </div>
             <label htmlFor="test-identity-role" className="mt-5 block text-sm font-medium">Role to test</label>
@@ -125,8 +130,9 @@ export function TestIdentityLauncher({ onClose, onCreate, onCloseSession }: Prop
         ) : (
           <>
             <div className="mt-4 rounded-lg border border-emerald-600/60 bg-emerald-950/30 p-3 text-xs text-emerald-200">
-              Ready. Open the link below (ideally in a private/incognito tab) to sign in as the test
-              identity. Expires automatically {new Date(session.expiresAt).toLocaleString()} if not
+              Ready. Open the link below (ideally in a private/incognito tab) {targetRole === 'client'
+                ? 'to view the test client\'s portal — no sign-in step, the link itself is the access'
+                : 'to sign in as the test identity'}. Expires automatically {new Date(session.expiresAt).toLocaleString()} if not
               closed sooner.
             </div>
             <div className="mt-3 flex items-center gap-2 rounded-lg border border-purple-700 bg-[#110d19] p-3">

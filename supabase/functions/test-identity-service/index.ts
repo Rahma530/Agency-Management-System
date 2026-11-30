@@ -16,21 +16,29 @@
 // mechanism that already makes password-recovery and invitation links work in this app today).
 //
 // Two actions:
-//   'create' — ai_engineer / head_of_technical only. Creates a synthetic Auth user + public.users
-//               row (is_test_identity = true, role = the requested built-in role) and one
-//               synthetic client + one synthetic task (is_test = true) so that role actually has
-//               something to act on, logs a public.test_sessions row, and returns a sign-in link.
-//   'close'  — the original requester, or executive/head_of_technical/ai_engineer. Deletes the
-//               synthetic task, client, public.users row and Auth account (in FK-safe order),
-//               and marks the test_sessions row closed. Idempotent: closing an already-closed
-//               session is a no-op success, not an error.
+//   'create' — ai_engineer / head_of_technical only. For a built-in staff role: creates a
+//               synthetic Auth user + public.users row (is_test_identity = true, role = the
+//               requested role) and one synthetic client + one synthetic task (is_test = true)
+//               so that role actually has something to act on, then returns a sign-in link
+//               (admin.auth.admin.generateLink()). For targetRole 'client' (the Client Portal,
+//               added alongside the slug-link access path — see 20270214000000_client_portal_
+//               slug_access.sql): creates only a synthetic clients row (is_test = true) with a
+//               portal_slug set directly — no Auth account, no public.users row, no magic link,
+//               matching how a real client's "Portal Link" works. Either way, logs one
+//               public.test_sessions row and returns { sessionId, testLink, expiresAt }.
+//   'close'  — the original requester, or executive/head_of_technical/ai_engineer. Deletes
+//               whatever the session created (task/client/user/Auth account, in FK-safe order —
+//               a 'client' session simply has no user/task to delete), and marks the
+//               test_sessions row closed. Idempotent: closing an already-closed session is a
+//               no-op success, not an error.
 //   'sweep'  — service-role only (called by a once-daily scheduled invocation, not from the
 //               browser): closes every session whose expires_at has passed and was never
 //               manually closed. Safety net only — see the migration's comment on expires_at.
 //
-// Scope, matching the migration: built-in roles only (the 19 fixed UserRole values). Custom
-// roles (public.custom_roles / departments) are a separate, newer system this pass does not
-// touch — requesting one is rejected with a clear message rather than silently mishandled.
+// Scope, matching the migration: built-in roles only (the 19 fixed UserRole values) plus the
+// special-cased 'client' target above. Custom roles (public.custom_roles / departments) are a
+// separate, newer system this pass does not touch — requesting one is rejected with a clear
+// message rather than silently mishandled.
 //
 // Deploy with JWT verification enabled. The service-role key is used only here, never in React.
 import { createClient } from 'npm:@supabase/supabase-js@2.114.0';
@@ -167,14 +175,61 @@ Deno.serve(async (req) => {
 
     const targetRole = (input.targetRole || '').trim();
     if (!targetRole) return response({ error: 'targetRole is required.' }, 400);
-    if (!BUILT_IN_ROLES.has(targetRole)) {
-      return response({ error: 'That role is not supported yet. Only built-in roles can be test-identity targets for now (custom roles are not covered by this pass).' }, 400);
-    }
+
     // Optional — test_sessions.description stays NOT NULL (no migration needed for this), so an
     // omitted/blank description is replaced with an auto-generated placeholder rather than
     // relaxing the column. The field is for the audit log only, never read by any guard/check.
     const trimmedDescription = (input.description || '').trim().slice(0, 500);
     const description = trimmedDescription || `Test session — ${targetRole} — ${new Date().toISOString()}`;
+
+    // 'client' is not a public.users role at all — it is the Client Portal, which (since
+    // 20270214000000_client_portal_slug_access.sql) needs no Supabase Auth account to test: a
+    // synthetic clients row with a portal_slug set IS a working test session, same bearer-token
+    // model as the real "Portal Link" feature uses. No synthetic Auth user, no public.users row,
+    // no magic link — just the client row (cleaned up by the exact same cleanup_test_identity_
+    // session() call as every other role, since it already accepts a null p_user_id/p_task_id).
+    if (targetRole === 'client') {
+      const shortId = crypto.randomUUID().replace(/-/g, '');
+      const syntheticClientId = `test-clt-${shortId}`;
+      // Same 32-hex-char shape portal_rotate_slug() generates — this writes the column directly
+      // (via the service-role client, which bypasses RLS) rather than calling that RPC, since
+      // portal_rotate_slug() is granted to `authenticated` only and checks app_user_role() off
+      // auth.uid() — neither of which a service-role call from here has.
+      const slug = crypto.randomUUID().replace(/-/g, '');
+      const label = `Test Identity — client (${new Date().toISOString().slice(0, 10)})`;
+
+      const { error: clientInsertError } = await admin.from('clients').insert({
+        id: syntheticClientId,
+        name: label,
+        status: 'active',
+        is_test: true,
+        portal_slug: slug,
+      });
+      if (clientInsertError) {
+        return response({ error: `Could not create synthetic test data: ${clientInsertError.message}` }, 500);
+      }
+
+      const { data: session, error: sessionInsertError } = await admin.from('test_sessions').insert({
+        requested_by: requester.id,
+        synthetic_client_id: syntheticClientId,
+        target_role: 'client',
+        description,
+      }).select('id, expires_at').single();
+      if (sessionInsertError || !session) {
+        await admin.from('clients').delete().eq('id', syntheticClientId);
+        return response({ error: 'Could not log the test session; nothing was created.' }, 500);
+      }
+
+      return response({
+        sessionId: session.id,
+        testLink: `${redirectUrl}/#/client-portal/${slug}`,
+        expiresAt: session.expires_at,
+      });
+    }
+
+    if (!BUILT_IN_ROLES.has(targetRole)) {
+      return response({ error: 'That role is not supported yet. Only built-in roles (or "client") can be test-identity targets for now (custom roles are not covered by this pass).' }, 400);
+    }
 
     const shortId = crypto.randomUUID().replace(/-/g, '');
     const syntheticUserId = `test-usr-${shortId}`;
