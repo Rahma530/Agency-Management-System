@@ -26,7 +26,12 @@ function dayBefore(isoDate: string): string {
 
 interface ClientPortalViewProps {
   client: PortalClientRecord;
-  onSignOut: () => void;
+  // Exactly one of these two is ever passed in practice — see ClientPortalApp.tsx:
+  // onSignOut for the authenticated (email/password) path, slug for the no-login link path
+  // (20270214000000_client_portal_slug_access.sql). slug has no session to sign out of, so the
+  // Sign Out button simply doesn't render when it's set.
+  onSignOut?: () => void;
+  slug?: string;
 }
 
 const SERVICE_LABELS: Record<ServiceType, string> = {
@@ -43,7 +48,7 @@ const SERVICE_LABELS: Record<ServiceType, string> = {
 // exactly as staff screens do (their report-generation affordances are already optional props,
 // simply omitted here) and BriefFieldsReadOnly for the same read-only brief rendering the
 // specialist queues already use — no client-portal-specific display logic needed for either.
-export const ClientPortalView: React.FC<ClientPortalViewProps> = ({ client, onSignOut }) => {
+export const ClientPortalView: React.FC<ClientPortalViewProps> = ({ client, onSignOut, slug }) => {
   const [amAgentName, setAmAgentName] = useState<string | null>(null);
   const [briefs, setBriefs] = useState<BriefRecord[]>([]);
   const [comparisons, setComparisons] = useState<ClientComparisonRecord[]>([]);
@@ -72,14 +77,26 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({ client, onSi
   useEffect(() => {
     let cancelled = false;
 
+    // Two parallel read paths behind identical RPC/query shapes — see
+    // 20270214000000_client_portal_slug_access.sql for why the slug path needs its own RPC for
+    // every one of these (no session means no auth.uid(), so none of the authenticated path's
+    // RLS policies ever apply; each *_by_slug function is its own SECURITY DEFINER boundary).
     const load = async () => {
-      const [amNameRes, briefsRes, comparisonsRes, reportsRes, schemasRes] = await Promise.all([
-        supabase.rpc('portal_am_agent_name'),
-        supabase.from('briefs').select('*').eq('client_id', client.id),
-        supabase.from('client_comparisons').select('*').eq('client_id', client.id).order('created_at', { ascending: false }),
-        supabase.from('reports').select('*').eq('client_id', client.id).eq('type', 'client').eq('status', 'final').is('archived_at', null),
-        supabase.from('brief_field_schemas').select('*'),
-      ]);
+      const [amNameRes, briefsRes, comparisonsRes, reportsRes, schemasRes] = slug
+        ? await Promise.all([
+            supabase.rpc('portal_get_am_agent_name_by_slug', { p_slug: slug }),
+            supabase.rpc('portal_get_briefs_by_slug', { p_slug: slug }),
+            supabase.rpc('portal_get_comparisons_by_slug', { p_slug: slug }),
+            supabase.rpc('portal_get_reports_by_slug', { p_slug: slug }),
+            supabase.rpc('portal_get_brief_field_schemas'),
+          ])
+        : await Promise.all([
+            supabase.rpc('portal_am_agent_name'),
+            supabase.from('briefs').select('*').eq('client_id', client.id),
+            supabase.from('client_comparisons').select('*').eq('client_id', client.id).order('created_at', { ascending: false }),
+            supabase.from('reports').select('*').eq('client_id', client.id).eq('type', 'client').eq('status', 'final').is('archived_at', null),
+            supabase.from('brief_field_schemas').select('*'),
+          ]);
 
       if (cancelled) return;
       setAmAgentName((amNameRes.data as string) || null);
@@ -94,7 +111,7 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({ client, onSi
     return () => {
       cancelled = true;
     };
-  }, [client.id]);
+  }, [client.id, slug]);
 
   // Module 13 Phase 5: services now lives directly on the client row the portal fetch already
   // returned — no more package lookup needed.
@@ -136,13 +153,15 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({ client, onSi
               </p>
             </div>
           </div>
-          <button
-            onClick={onSignOut}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-stone-300 hover:text-white bg-stone-900/60 hover:bg-stone-900 border border-stone-800 transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
-          </button>
+          {onSignOut && (
+            <button
+              onClick={onSignOut}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-stone-300 hover:text-white bg-stone-900/60 hover:bg-stone-900 border border-stone-800 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          )}
         </div>
 
         {loading ? (
@@ -159,6 +178,7 @@ export const ClientPortalView: React.FC<ClientPortalViewProps> = ({ client, onSi
               <ClientPortalDailyWork
                 focusRange={dailyWorkFocusRange}
                 onClearFocusRange={() => setDailyWorkFocusRange(null)}
+                slug={slug}
               />
             </div>
 

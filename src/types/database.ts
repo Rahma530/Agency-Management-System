@@ -263,8 +263,13 @@ export interface ClientRecord {
   churn_reason?: string | null;
   churned_at?: string | null;
   // Dedicated, rotatable client-portal URL identifier — deliberately not the same as `id`, so a
-  // leaked or rotated portal link never touches the client's actual primary key. Null until a
-  // portal login is created for this client (ClientDashboard.tsx's "Create Portal Login" action).
+  // leaked or rotated portal link never touches the client's actual primary key. Null until
+  // ClientDashboard.tsx's "Generate Portal Link" action creates one (portal_rotate_slug RPC).
+  // Since 20270214000000_client_portal_slug_access.sql, this is a REAL, standalone access
+  // credential, not cosmetic: opening #/client-portal/<portal_slug> grants full read access to
+  // this client's portal with no Supabase Auth account at all — see that migration's header
+  // comment for the security trade-off this accepts. Unrelated to client_portal_users
+  // (email+password login), which still exists in parallel.
   portal_slug?: string | null;
   // Module 12 Phase 7: AM Team Lead payment-tracking, distinct from contract_value (Sales's
   // monthly retainer figure, set once at registration). Tracks the actual payment schedule

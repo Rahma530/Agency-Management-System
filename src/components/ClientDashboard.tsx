@@ -242,6 +242,8 @@ interface ClientDashboardProps {
   clientPortalUser?: ClientPortalUserRecord | null;
   onCreatePortalLogin?: (clientId: string, email: string) => Promise<void>;
   onRemovePortalLogin?: (clientId: string) => Promise<void>;
+  onGeneratePortalLink?: (clientId: string) => Promise<string>;
+  onRevokePortalLink?: (clientId: string) => Promise<void>;
   meetings?: MeetingRecord[];
   onUploadMeetingRecording?: (clientId: string, meetingDate: string, file: File) => Promise<void>;
   onSaveMeetingNotes?: (
@@ -364,6 +366,8 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   clientPortalUser,
   onCreatePortalLogin,
   onRemovePortalLogin,
+  onGeneratePortalLink,
+  onRevokePortalLink,
   meetings = [],
   onUploadMeetingRecording,
   onSaveMeetingNotes,
@@ -426,6 +430,9 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [reopenValidationError, setReopenValidationError] = useState('');
   const [isCreatePortalLoginOpen, setIsCreatePortalLoginOpen] = useState(false);
   const [isRemovingPortalLogin, setIsRemovingPortalLogin] = useState(false);
+  const [isGeneratingPortalLink, setIsGeneratingPortalLink] = useState(false);
+  const [isRevokingPortalLink, setIsRevokingPortalLink] = useState(false);
+  const [portalLinkCopied, setPortalLinkCopied] = useState(false);
   const [reportMode, setReportMode] = useState<ReportMode>('comparison');
   const [reportGranularity, setReportGranularity] = useState<ComparisonGranularity | 'custom'>('monthly');
   const [customCurrentRange, setCustomCurrentRange] = useState<DateRange>({ start: '', end: '' });
@@ -2793,6 +2800,98 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Portal Link — the no-signup alternative to Client Portal Access above. One
+                    link, no email/password, no Auth account at all: knowing the link IS the
+                    access (clients.portal_slug). See 20270214000000_client_portal_slug_access.sql
+                    for the full security trade-off this accepts (no per-viewer identity, no sign
+                    out, rotating invalidates every existing copy at once). */}
+                {(onGeneratePortalLink || onRevokePortalLink) && (
+                  <div className="p-4 rounded-xl border border-purple-900/30 bg-[#161224]/80">
+                    <div className="flex items-center justify-between mb-3">
+                      <span className="text-xs font-semibold text-indigo-300 uppercase tracking-wider">
+                        Portal Link (No Login Required)
+                      </span>
+                      {canEditAM && onGeneratePortalLink && (
+                        <button
+                          disabled={isGeneratingPortalLink}
+                          onClick={async () => {
+                            const confirmMessage = client.portal_slug
+                              ? `Generate a new portal link for "${client.name}"? The current link will stop working immediately for anyone still holding it.`
+                              : `Generate a portal link for "${client.name}"? Anyone with this link can view their reports, briefs, and daily work — no login needed.`;
+                            if (!window.confirm(confirmMessage)) return;
+                            setIsGeneratingPortalLink(true);
+                            setPortalLinkCopied(false);
+                            try {
+                              await onGeneratePortalLink(client.id);
+                            } catch (err) {
+                              window.alert(err instanceof Error ? err.message : 'Could not generate the portal link.');
+                            } finally {
+                              setIsGeneratingPortalLink(false);
+                            }
+                          }}
+                          className="text-xs px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 text-white font-bold transition-all disabled:opacity-50"
+                        >
+                          {isGeneratingPortalLink ? 'Generating...' : client.portal_slug ? 'Rotate Link' : 'Generate Portal Link'}
+                        </button>
+                      )}
+                    </div>
+                    {client.portal_slug ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <input
+                            readOnly
+                            dir="ltr"
+                            value={`${window.location.origin}/#/client-portal/${client.portal_slug}`}
+                            onFocus={(e) => e.currentTarget.select()}
+                            className="flex-1 bg-stone-900/60 border border-stone-800 rounded-lg px-3 py-2 text-xs text-white font-mono"
+                          />
+                          <button
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(`${window.location.origin}/#/client-portal/${client.portal_slug}`);
+                                setPortalLinkCopied(true);
+                                setTimeout(() => setPortalLinkCopied(false), 2000);
+                              } catch { /* Clipboard API unavailable — the link is still selectable text above. */ }
+                            }}
+                            className="shrink-0 text-xs px-3 py-2 rounded-lg bg-stone-900/60 hover:bg-stone-900 border border-stone-800 text-stone-300 hover:text-white font-bold transition-all"
+                          >
+                            {portalLinkCopied ? 'Copied ✓' : 'Copy'}
+                          </button>
+                        </div>
+                        {canEditAM && onRevokePortalLink && (
+                          <button
+                            disabled={isRevokingPortalLink}
+                            onClick={async () => {
+                              if (!window.confirm(`Revoke the portal link for "${client.name}"? It will stop working immediately for anyone holding it, and no replacement will be issued.`)) return;
+                              setIsRevokingPortalLink(true);
+                              try {
+                                await onRevokePortalLink(client.id);
+                              } catch (err) {
+                                window.alert(err instanceof Error ? err.message : 'Could not revoke the portal link.');
+                              } finally {
+                                setIsRevokingPortalLink(false);
+                              }
+                            }}
+                            className="text-xs px-2.5 py-1 rounded bg-red-900/40 hover:bg-red-900/60 text-red-300 hover:text-red-200 font-bold transition-all disabled:opacity-50"
+                          >
+                            {isRevokingPortalLink ? 'Revoking...' : 'Revoke Link'}
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-3 mt-1">
+                        <div className="w-9 h-9 rounded-lg bg-stone-900/60 border border-stone-800 flex items-center justify-center">
+                          <KeyRound className="w-4 h-4 text-stone-500" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-bold text-white">Not Generated</p>
+                          <p className="text-xs text-stone-400">No link-based access set up yet</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
