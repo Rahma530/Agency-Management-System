@@ -28,6 +28,9 @@ export interface DailyWorkFocusRange {
 interface ClientPortalDailyWorkProps {
   focusRange: DailyWorkFocusRange | null;
   onClearFocusRange: () => void;
+  // Set only in the no-login link path (20270214000000_client_portal_slug_access.sql) — selects
+  // the *_by_slug RPC variants below instead of the authenticated ones.
+  slug?: string;
 }
 
 const OTHER_DEPARTMENT_LABEL = 'Other Work';
@@ -67,7 +70,7 @@ const StarRating: React.FC<{ value: number; onChange: (value: number) => void; d
 // separate feed, so there is exactly one place staff log "what we did" and the client always sees
 // the same underlying record. Each department/day group carries its own star rating + optional
 // comment, submitted via portal_submit_work_rating() (upsert, one rating per department per day).
-export const ClientPortalDailyWork: React.FC<ClientPortalDailyWorkProps> = ({ focusRange, onClearFocusRange }) => {
+export const ClientPortalDailyWork: React.FC<ClientPortalDailyWorkProps> = ({ focusRange, onClearFocusRange, slug }) => {
   const [rows, setRows] = useState<PortalDailyWorkRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedDates, setExpandedDates] = useState<Set<string>>(new Set());
@@ -77,13 +80,19 @@ export const ClientPortalDailyWork: React.FC<ClientPortalDailyWorkProps> = ({ fo
 
   const load = useCallback(async () => {
     setLoading(true);
-    const { data } = await supabase.rpc('portal_get_daily_work', {
-      p_from: focusRange?.from ?? null,
-      p_to: focusRange?.to ?? null,
-    });
+    const { data } = slug
+      ? await supabase.rpc('portal_get_daily_work_by_slug', {
+          p_slug: slug,
+          p_from: focusRange?.from ?? null,
+          p_to: focusRange?.to ?? null,
+        })
+      : await supabase.rpc('portal_get_daily_work', {
+          p_from: focusRange?.from ?? null,
+          p_to: focusRange?.to ?? null,
+        });
     setRows((data as PortalDailyWorkRow[]) || []);
     setLoading(false);
-  }, [focusRange]);
+  }, [focusRange, slug]);
 
   useEffect(() => {
     load();
@@ -133,12 +142,20 @@ export const ClientPortalDailyWork: React.FC<ClientPortalDailyWorkProps> = ({ fo
     const draft = drafts[key];
     if (!draft || !draft.rating) return;
     setSavingKey(key);
-    const { error } = await supabase.rpc('portal_submit_work_rating', {
-      p_department_id: departmentId,
-      p_work_date: date,
-      p_rating: draft.rating,
-      p_comment: draft.comment.trim() || null,
-    });
+    const { error } = slug
+      ? await supabase.rpc('portal_submit_work_rating_by_slug', {
+          p_slug: slug,
+          p_department_id: departmentId,
+          p_work_date: date,
+          p_rating: draft.rating,
+          p_comment: draft.comment.trim() || null,
+        })
+      : await supabase.rpc('portal_submit_work_rating', {
+          p_department_id: departmentId,
+          p_work_date: date,
+          p_rating: draft.rating,
+          p_comment: draft.comment.trim() || null,
+        });
     setSavingKey(null);
     if (!error) {
       setRows((prev) =>

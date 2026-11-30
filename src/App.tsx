@@ -5555,6 +5555,29 @@ export default function App() {
       : `"${client?.name || clientId}" had no portal login to remove.`);
   };
 
+  // 2b-4. Generate/rotate a client's no-login Portal Link (clients.portal_slug). Plain RPC, no
+  // Edge Function needed — unlike Remove Portal Login above, there is no Auth account involved
+  // on this path at all, so the service-role key is never required here. Rotating replaces any
+  // existing slug outright: every copy of the old link stops working the moment this resolves.
+  const handleGeneratePortalLink = async (clientId: string): Promise<string> => {
+    if (!supabaseActive) throw new Error('Supabase is not configured; the portal link was not generated.');
+    const { data, error } = await supabase.rpc('portal_rotate_slug', { p_client_id: clientId });
+    if (error) throw new Error(error.message);
+    const newSlug = data as string;
+    setClients((prev) => prev.map((c) => (c.id === clientId ? { ...c, portal_slug: newSlug } : c)));
+    return newSlug;
+  };
+
+  // 2b-5. Revoke a client's Portal Link immediately, without issuing a replacement.
+  const handleRevokePortalLink = async (clientId: string): Promise<void> => {
+    if (!supabaseActive) throw new Error('Supabase is not configured; the portal link was not revoked.');
+    const { error } = await supabase.rpc('portal_clear_slug', { p_client_id: clientId });
+    if (error) throw new Error(error.message);
+    setClients((prev) => prev.map((c) => (c.id === clientId ? { ...c, portal_slug: null } : c)));
+    const client = clients.find((c) => c.id === clientId);
+    showNotification(`Portal link revoked for "${client?.name || clientId}".`);
+  };
+
   // 2c. Mark a client as viewed by its assigned AM Team Lead (clears the "New" indicator)
   const handleMarkClientViewedByAMLead = async (clientId: string) => {
     const viewedAt = new Date().toISOString();
@@ -9298,6 +9321,8 @@ export default function App() {
                     onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                     onCreatePortalLogin={handleCreatePortalLogin}
                     onRemovePortalLogin={handleRemovePortalLogin}
+                    onGeneratePortalLink={handleGeneratePortalLink}
+                    onRevokePortalLink={handleRevokePortalLink}
                     clientContracts={clientContracts}
                     onUploadClientContract={handleUploadClientContract}
                     onDeleteClientContract={handleDeleteClientContract}
@@ -9387,6 +9412,8 @@ export default function App() {
                     onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                     onCreatePortalLogin={handleCreatePortalLogin}
                     onRemovePortalLogin={handleRemovePortalLogin}
+                    onGeneratePortalLink={handleGeneratePortalLink}
+                    onRevokePortalLink={handleRevokePortalLink}
                     clientContracts={clientContracts}
                     onUploadClientContract={handleUploadClientContract}
                     onDeleteClientContract={handleDeleteClientContract}
@@ -9481,6 +9508,8 @@ export default function App() {
                     onApproveReport={handleApproveReport}
                     onCreatePortalLogin={handleCreatePortalLogin}
                     onRemovePortalLogin={handleRemovePortalLogin}
+                    onGeneratePortalLink={handleGeneratePortalLink}
+                    onRevokePortalLink={handleRevokePortalLink}
                     meetings={meetings}
                     onUploadMeetingRecording={handleUploadMeetingRecording}
                     onSaveMeetingNotes={handleSaveMeetingNotes}
@@ -9582,6 +9611,8 @@ export default function App() {
                   onApproveReport={handleApproveReport}
                   onCreatePortalLogin={handleCreatePortalLogin}
                   onRemovePortalLogin={handleRemovePortalLogin}
+                  onGeneratePortalLink={handleGeneratePortalLink}
+                  onRevokePortalLink={handleRevokePortalLink}
                   platformConnections={platformConnections}
                   onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                   onUpdatePaymentTracking={handleUpdatePaymentTracking}
@@ -9828,6 +9859,8 @@ export default function App() {
                   onApproveReport={handleApproveReport}
                   onCreatePortalLogin={handleCreatePortalLogin}
                   onRemovePortalLogin={handleRemovePortalLogin}
+                  onGeneratePortalLink={handleGeneratePortalLink}
+                  onRevokePortalLink={handleRevokePortalLink}
                   platformConnections={platformConnections}
                   onSetPlatformConnectionStatus={handleSetPlatformConnectionStatus}
                   isLoading={loading}
