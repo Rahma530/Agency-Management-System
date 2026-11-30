@@ -204,6 +204,14 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
   // Off by default: the Activity tab follows the top bar's own period (periodStart/periodEnd) so
   // switching it never means re-picking a date range — "all dates" is an explicit opt-out.
   const [dailyLogAllDates, setDailyLogAllDates] = useState(false);
+  // Hidden-by-default, matching the same convention already applied to Daily Log/Extra Effort in
+  // DailyOperationsModule.tsx/MyWorkHub.tsx: this tab must show nothing until a date/range has
+  // actually been picked, not periodStart/periodEnd's own current-month default (which exists
+  // only to give report generation *some* starting value, never meant as "show this by
+  // default" for the activity feed sitting on the same top bar). Flips true the moment the user
+  // touches periodStart/periodEnd themselves (manually or via a Weekly/Monthly/Quarterly/Yearly
+  // shortcut) — see applyPeriodShortcut and the two date inputs' onChange below.
+  const [hasPickedActivityRange, setHasPickedActivityRange] = useState(false);
   const [dailyLogVisibleCount, setDailyLogVisibleCount] = useState(50);
   // Point 3: "التقرير"/"سجل النشاط" — both stay mounted (display:none, never unmounted) so
   // switching tabs can never lose an unsaved draft in ReportDraftWorkspace or this tab's own
@@ -381,15 +389,17 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
   // `created_at` as a tiebreaker for logs sharing the same date, so a backdated or future-dated
   // entry sits where its date says. Period-filtered against the SAME top-bar periodStart/
   // periodEnd used by Sources/Draft/Comparison, unless "all dates" is on.
-  const dailyLogsForClientsWithUsers = useMemo(
-    () =>
-      dailyLogs
-        .filter((l) => dailyLogClientFilter === 'all' || l.client_id === dailyLogClientFilter)
-        .filter((l) => dailyLogEmployeeFilter === 'all' || l.user_id === dailyLogEmployeeFilter)
-        .filter((l) => dailyLogAllDates || !periodStart || !periodEnd || (l.date >= periodStart && l.date <= periodEnd))
-        .sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || '').localeCompare(a.created_at || '')),
-    [dailyLogs, dailyLogClientFilter, dailyLogEmployeeFilter, dailyLogAllDates, periodStart, periodEnd]
-  );
+  const dailyLogsForClientsWithUsers = useMemo(() => {
+    // Hidden by default (see hasPickedActivityRange above) — "all dates" is its own explicit
+    // opt-out, so it bypasses this gate the same way it already bypasses the date-range filter
+    // below.
+    if (!dailyLogAllDates && !hasPickedActivityRange) return [];
+    return dailyLogs
+      .filter((l) => dailyLogClientFilter === 'all' || l.client_id === dailyLogClientFilter)
+      .filter((l) => dailyLogEmployeeFilter === 'all' || l.user_id === dailyLogEmployeeFilter)
+      .filter((l) => dailyLogAllDates || !periodStart || !periodEnd || (l.date >= periodStart && l.date <= periodEnd))
+      .sort((a, b) => b.date.localeCompare(a.date) || (b.created_at || '').localeCompare(a.created_at || ''));
+  }, [dailyLogs, dailyLogClientFilter, dailyLogEmployeeFilter, dailyLogAllDates, hasPickedActivityRange, periodStart, periodEnd]);
   const filteredDailyLogs = useMemo(() => {
     const query = dailyLogSearch.trim().toLowerCase();
     if (!query) return dailyLogsForClientsWithUsers;
@@ -512,6 +522,7 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
     setPeriodEnd(current.range.end);
     setCustomCurrentRange(current.range);
     setCustomPreviousRange(previous.range);
+    setHasPickedActivityRange(true);
   };
 
   const isSinglePeriod = reportMode === 'period_summary';
@@ -979,8 +990,8 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
             {/* Point 3: dir="ltr" + min-w-[9.5rem] so the date shows its full year (was cropped
                 to e.g. "10/01/202"). */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input type="date" dir="ltr" value={periodStart} onChange={(event) => { setPeriodShortcut('custom'); setPeriodStart(event.target.value); }} className="min-w-[9.5rem] px-3 py-2 rounded-lg text-xs bg-[#100c1c] border border-purple-900/50 text-white" />
-              <input type="date" dir="ltr" value={periodEnd} onChange={(event) => { setPeriodShortcut('custom'); setPeriodEnd(event.target.value); }} className="min-w-[9.5rem] px-3 py-2 rounded-lg text-xs bg-[#100c1c] border border-purple-900/50 text-white" />
+              <input type="date" dir="ltr" value={periodStart} onChange={(event) => { setPeriodShortcut('custom'); setPeriodStart(event.target.value); setHasPickedActivityRange(true); }} className="min-w-[9.5rem] px-3 py-2 rounded-lg text-xs bg-[#100c1c] border border-purple-900/50 text-white" />
+              <input type="date" dir="ltr" value={periodEnd} onChange={(event) => { setPeriodShortcut('custom'); setPeriodEnd(event.target.value); setHasPickedActivityRange(true); }} className="min-w-[9.5rem] px-3 py-2 rounded-lg text-xs bg-[#100c1c] border border-purple-900/50 text-white" />
             </div>
           </div>
           {reportMode === 'comparison' && (
@@ -1155,7 +1166,11 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
           )}
 
           {filteredDailyLogs.length === 0 ? (
-            <p className="text-xs text-stone-500 py-4 text-center">No daily activity logged yet for this scope.</p>
+            <p className="text-xs text-stone-500 py-4 text-center">
+              {dailyLogAllDates || hasPickedActivityRange
+                ? 'No daily activity logged yet for this scope.'
+                : 'Pick a date or period above (or turn on "All dates") to see activity logs.'}
+            </p>
           ) : (
             <>
               <div className="space-y-2">
