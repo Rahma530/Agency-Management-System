@@ -46,7 +46,14 @@ declare
   -- of these referencing users/clients/tasks/reports is an assignment/ownership link (e.g.
   -- clients.am_team_lead_id, tasks.assigned_to), never junk data to delete as a side effect --
   -- so it gets nulled here instead, and the row itself is left for its own proper step.
-  v_entity_tables constant text[] := array['public.clients', 'public.tasks', 'public.reports', 'public.users'];
+  --
+  -- Unqualified names deliberately: with search_path set to "public, pg_temp" just above,
+  -- conrelid::regclass::text renders an unambiguous public-schema table as e.g. "clients", not
+  -- "public.clients" -- schema-qualifying only kicks in when the name would otherwise be
+  -- ambiguous. A first version of this fix compared against 'public.clients' etc. and silently
+  -- never matched anything, which is exactly why the FK violation this migration fixes kept
+  -- happening even after that version was applied.
+  v_entity_tables constant text[] := array['clients', 'tasks', 'reports', 'users'];
 begin
   select coalesce(array_agg(id), array[]::text[]) into v_task_ids
   from public.tasks
