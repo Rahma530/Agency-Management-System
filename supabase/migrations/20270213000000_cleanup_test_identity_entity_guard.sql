@@ -20,11 +20,12 @@
 -- before.
 --
 -- Fix: when the generic walk finds a referencing row in clients/tasks/reports/users
--- specifically, set that one column to null instead of deleting the row. The row's actual
--- deletion stays exactly where it already was -- driven only by v_task_ids/v_report_ids/
--- p_client_id/p_user_id in their existing, correct order at the end of the function. Every
--- other table (the log/activity data this function exists to clean up) is unaffected -- still
--- deleted exactly as before.
+-- specifically, skip it entirely instead of deleting it (an earlier attempt nulled the column
+-- instead -- see the v_entity_tables comment below for why that also failed, on a NOT NULL
+-- column). The row's actual deletion stays exactly where it already was -- driven only by
+-- v_task_ids/v_report_ids/p_client_id/p_user_id in their existing, correct order at the end of
+-- the function. Every other table (the log/activity data this function exists to clean up) is
+-- unaffected -- still deleted exactly as before.
 begin;
 
 create or replace function public.cleanup_test_identity_session(
@@ -45,7 +46,7 @@ declare
   -- Entity tables with their own later, explicitly-ordered deletion step below. A column on one
   -- of these referencing users/clients/tasks/reports is an assignment/ownership link (e.g.
   -- clients.am_team_lead_id, tasks.assigned_to), never junk data to delete as a side effect --
-  -- so it gets nulled here instead, and the row itself is left for its own proper step.
+  -- so a match here is skipped entirely, and the row itself is left for its own proper step.
   --
   -- Unqualified names deliberately: with search_path set to "public, pg_temp" just above,
   -- conrelid::regclass::text renders an unambiguous public-schema table as e.g. "clients", not
@@ -53,6 +54,15 @@ declare
   -- ambiguous. A first version of this fix compared against 'public.clients' etc. and silently
   -- never matched anything, which is exactly why the FK violation this migration fixes kept
   -- happening even after that version was applied.
+  --
+  -- A second version nulled the column on an entity-table match instead of skipping it, which
+  -- then failed differently: tasks.created_by is NOT NULL, so "update tasks set created_by =
+  -- null where created_by = $1" (hit when the synthetic user is the task's own creator -- which
+  -- it always is) violated that constraint. Every entity-table match this function ever
+  -- actually sees is one of the exact rows it's about to delete explicitly anyway (the synthetic
+  -- task/client themselves, always created together as one unit) -- so there is nothing useful
+  -- to write into that column at all; the right move is to touch it not at all and let the row's
+  -- own deletion step below remove it, column value and all.
   v_entity_tables constant text[] := array['clients', 'tasks', 'reports', 'users'];
 begin
   select coalesce(array_agg(id), array[]::text[]) into v_task_ids
@@ -69,10 +79,10 @@ begin
         and array_length(con.conkey, 1) = 1
     loop
       if r.tbl = any(v_entity_tables) then
-        execute format('update %s set %I = null where %I = any($1)', r.tbl, r.col, r.col) using v_task_ids;
-      else
-        execute format('delete from %s where %I = any($1)', r.tbl, r.col) using v_task_ids;
+        -- Skip: this row is one of the exact entities this function deletes explicitly below.
+        continue;
       end if;
+      execute format('delete from %s where %I = any($1)', r.tbl, r.col) using v_task_ids;
       get diagnostics v_deleted = row_count;
       if v_deleted > 0 then
         v_counts := v_counts || jsonb_build_object(r.tbl || '.' || r.col, v_deleted);
@@ -92,10 +102,9 @@ begin
         and array_length(con.conkey, 1) = 1
     loop
       if r.tbl = any(v_entity_tables) then
-        execute format('update %s set %I = null where %I = any($1)', r.tbl, r.col, r.col) using v_report_ids;
-      else
-        execute format('delete from %s where %I = any($1)', r.tbl, r.col) using v_report_ids;
+        continue;
       end if;
+      execute format('delete from %s where %I = any($1)', r.tbl, r.col) using v_report_ids;
       get diagnostics v_deleted = row_count;
       if v_deleted > 0 then
         v_counts := v_counts || jsonb_build_object(r.tbl || '.' || r.col, v_deleted);
@@ -112,10 +121,9 @@ begin
         and array_length(con.conkey, 1) = 1
     loop
       if r.tbl = any(v_entity_tables) then
-        execute format('update %s set %I = null where %I = $1', r.tbl, r.col, r.col) using p_user_id;
-      else
-        execute format('delete from %s where %I = $1', r.tbl, r.col) using p_user_id;
+        continue;
       end if;
+      execute format('delete from %s where %I = $1', r.tbl, r.col) using p_user_id;
       get diagnostics v_deleted = row_count;
       if v_deleted > 0 then
         v_counts := v_counts || jsonb_build_object(r.tbl || '.' || r.col, v_deleted);
@@ -132,10 +140,9 @@ begin
         and array_length(con.conkey, 1) = 1
     loop
       if r.tbl = any(v_entity_tables) then
-        execute format('update %s set %I = null where %I = $1', r.tbl, r.col, r.col) using p_client_id;
-      else
-        execute format('delete from %s where %I = $1', r.tbl, r.col) using p_client_id;
+        continue;
       end if;
+      execute format('delete from %s where %I = $1', r.tbl, r.col) using p_client_id;
       get diagnostics v_deleted = row_count;
       if v_deleted > 0 then
         v_counts := v_counts || jsonb_build_object(r.tbl || '.' || r.col, v_deleted);
@@ -170,10 +177,11 @@ $$;
 comment on function public.cleanup_test_identity_session(text, text, text) is
   'Full cleanup for one Testing Portal session: deletes every row anywhere in the schema that '
   'references the given synthetic user/client/task (daily_logs, extra_notes, reports, briefs, '
-  'notifications, etc. included), nulling (not deleting) any assignment-style column on the '
-  'clients/tasks/reports/users entity tables themselves, then deletes the task/report/client/'
-  'user rows in that order. Called by test-identity-service''s closeSession() on manual close '
-  'and on the daily sweep of expired sessions.';
+  'notifications, etc. included), skipping any assignment-style column match on the '
+  'clients/tasks/reports/users entity tables themselves (those rows are deleted in their own '
+  'explicitly-ordered step just below instead), then deletes the task/report/client/user rows '
+  'in that order. Called by test-identity-service''s closeSession() on manual close and on the '
+  'daily sweep of expired sessions.';
 
 revoke all on function public.cleanup_test_identity_session(text, text, text) from public;
 grant execute on function public.cleanup_test_identity_session(text, text, text) to service_role;
