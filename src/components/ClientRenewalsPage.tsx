@@ -1317,8 +1317,14 @@ const RecordPaymentPopover: React.FC<{
     newContract?: File | null;
   }) => Promise<void>;
 }> = ({ client, anchor, onClose, onSubmit }) => {
+  // Pre-fill from the client's own contract_value first (the figure kept accurate via Edit
+  // Client, not touched by this flow) rather than the last renewal_value — owner's 2026-12-01
+  // request: renewal_value gets overwritten with whatever an AM typed at the last renewal, so
+  // defaulting to IT risked carrying forward a past mistake into every renewal after it.
+  // contract_value is still only a starting SUGGESTION, not a lock: the AM can change it before
+  // submitting, and whatever they submit is what gets recorded (see RecordPaymentPopover's Save).
   const [renewalValue, setRenewalValue] = useState(
-    client.renewal_value != null ? String(client.renewal_value) : client.contract_value != null ? String(client.contract_value) : ''
+    client.contract_value != null ? String(client.contract_value) : client.renewal_value != null ? String(client.renewal_value) : ''
   );
   const [amountPaid, setAmountPaid] = useState('');
   const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('kesra');
