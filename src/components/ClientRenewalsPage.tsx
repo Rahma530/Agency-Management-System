@@ -354,6 +354,115 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     y: 180,
   });
 
+  // Shared between the desktop table row and the mobile card below (owner's 2026-12-01 request:
+  // the Renewals page needs to work as well on a phone as on a laptop) so the two layouts never
+  // drift out of sync with each other.
+  const renderRenewalHistoryCell = (client: ClientRecord) => {
+    const events = clientRenewalEventsByClientId[client.id] || [];
+    if (events.length === 0) {
+      // Owner's 2026-12-01 request: show which renewal cycle this will be (1st, 2nd, ...) for
+      // every client, per-row — not hidden until a renewal is actually confirmed. cycleSequence
+      // is the same "next sequence number" Register Event/Record Payment already use when
+      // confirming one. Not yet clickable (nothing to view/edit/delete until it exists).
+      return (
+        <span className="text-stone-500">
+          Renewal #{cycleSequence(client)} <span className="text-stone-600">(not yet confirmed)</span>
+        </span>
+      );
+    }
+    const last = events[events.length - 1];
+    return (
+      <button
+        onClick={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+          setHistoryClientId(client.id);
+        }}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800/50 hover:bg-stone-700/60 border border-stone-700/40 transition-colors"
+        title="View this client's full renewal history"
+      >
+        <Clock className="w-3 h-3 text-stone-400" />
+        <span className="font-mono">#{last.renewal_sequence}</span>
+        <span className="text-stone-400">· {last.actual_renewal_date}</span>
+      </button>
+    );
+  };
+
+  const renderRowActions = (client: ClientRecord) => {
+    const clientPayments = clientRenewalPayments.filter((p) => p.client_id === client.id);
+    const lastPayment =
+      clientPayments.length > 0
+        ? clientPayments.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+        : undefined;
+    return (
+      <div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+              setPaymentClientId(client.id);
+            }}
+            className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-purple-600 hover:bg-purple-500 transition-colors whitespace-nowrap"
+          >
+            Record Payment
+          </button>
+          {/* Owner's 2026-12-01 request: edit/delete the latest logged payment directly from the
+              row, instead of needing to open "Payment History" (via the Paid column) first. Only
+              shown once a payment has actually been logged for this client — nothing to
+              edit/delete before then. */}
+          {lastPayment && (
+            <>
+              <button
+                title={`Edit Renewal #${lastPayment.renewal_sequence} payment`}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                  setPendingEditPaymentId(lastPayment.id);
+                  setPaymentHistoryClientId(client.id);
+                }}
+                className="p-1.5 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60 transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+              <button
+                disabled={deletingPaymentId === lastPayment.id}
+                title={`Delete Renewal #${lastPayment.renewal_sequence} payment`}
+                onClick={async () => {
+                  if (
+                    !window.confirm(
+                      `Delete this payment (${lastPayment.amount_paid.toLocaleString()}) for "${client.name}"? This also removes its uploaded files. This cannot be undone.`
+                    )
+                  ) {
+                    return;
+                  }
+                  setRowDeleteError(null);
+                  setDeletingPaymentId(lastPayment.id);
+                  try {
+                    await onDeleteRenewalPayment(lastPayment.id);
+                  } catch (err) {
+                    setRowDeleteError({
+                      clientId: client.id,
+                      message: err instanceof Error ? err.message : 'Could not delete this payment.',
+                    });
+                  } finally {
+                    setDeletingPaymentId(null);
+                  }
+                }}
+                className="p-1.5 rounded-lg text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30 transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+        </div>
+        {rowDeleteError?.clientId === client.id && (
+          <p className="text-[11px] text-rose-400 mt-1 max-w-[220px]">{rowDeleteError.message}</p>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Top bar: filters + Register Event */}
@@ -517,9 +626,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         )}
       </div>
 
-      {/* Client list — Due / Achievements */}
+      {/* Client list — Due / Achievements. Table for md+ (tablet/laptop/desktop); below it, a
+          stacked card layout takes over under md (phones) — owner's 2026-12-01 request: this
+          page should work as well on a phone as on a PC, not just be technically reachable via
+          sideways scrolling. The two layouts read the same computed values per row and share
+          renderRenewalHistoryCell/renderRowActions above, so they can't drift apart. */}
       {activeSubTab !== 'performance' && (
-        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-hidden">
+        <div className="hidden md:block rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
@@ -539,17 +652,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 const remaining = remainingForCycle(client);
                 const hasRemaining = remaining != null && remaining > 0;
                 const renewalValue = effectiveRenewalValue(client);
-                const rowEvents = clientRenewalEventsByClientId[client.id] || [];
-                // The ACTIONS column's row-level Edit/Delete target the latest logged PAYMENT
-                // (client_renewal_payments), not a renewal event — payments are what the Record
-                // Payment form actually writes and what RENEWAL VALUE/DURATION/PAID above read
-                // back (effectiveRenewalValue/latestDuration/paidForCycle), so this is the record
-                // an AM means when they say a renewal was "recorded with a wrong date/value".
-                const clientPayments = clientRenewalPayments.filter((p) => p.client_id === client.id);
-                const lastPayment =
-                  clientPayments.length > 0
-                    ? clientPayments.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
-                    : undefined;
                 return (
                   <tr
                     key={client.id}
@@ -567,42 +669,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       )}
                     </td>
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{client.renewal_date || '—'}</td>
-                    <td className="p-3.5 text-stone-300 text-xs">
-                      {(() => {
-                        const events = rowEvents;
-                        if (events.length === 0) {
-                          // Owner's 2026-12-01 request: show which renewal cycle this will be
-                          // (1st, 2nd, ...) for every client, per-row in this same column — not a
-                          // separate column, and not hidden until a renewal is actually confirmed.
-                          // cycleSequence (defined above) is the same "next sequence number" value
-                          // Register Event/Record Payment already use when confirming one, so this
-                          // projection is always exactly the number that confirming it now would
-                          // get. Not yet clickable (nothing to view/edit/delete until it exists).
-                          return (
-                            <span className="text-stone-500">
-                              Renewal #{cycleSequence(client)}{' '}
-                              <span className="text-stone-600">(not yet confirmed)</span>
-                            </span>
-                          );
-                        }
-                        const last = events[events.length - 1];
-                        return (
-                          <button
-                            onClick={(e) => {
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
-                              setHistoryClientId(client.id);
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800/50 hover:bg-stone-700/60 border border-stone-700/40 transition-colors"
-                            title="View this client's full renewal history"
-                          >
-                            <Clock className="w-3 h-3 text-stone-400" />
-                            <span className="font-mono">#{last.renewal_sequence}</span>
-                            <span className="text-stone-400">· {last.actual_renewal_date}</span>
-                          </button>
-                        );
-                      })()}
-                    </td>
+                    <td className="p-3.5 text-stone-300 text-xs">{renderRenewalHistoryCell(client)}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{formatDuration(effectiveDurationMonths(client))}</td>
                     <td className="p-3.5 text-stone-200 font-mono">
                       {renewalValue != null ? renewalValue.toLocaleString() : '—'}
@@ -632,71 +699,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client)}
                       </span>
                     </td>
-                    <td className="p-3.5">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          onClick={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
-                            setPaymentClientId(client.id);
-                          }}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-purple-600 hover:bg-purple-500 transition-colors whitespace-nowrap"
-                        >
-                          Record Payment
-                        </button>
-                        {/* Owner's 2026-12-01 request: edit/delete the latest logged payment
-                            directly from the row, instead of needing to open "Payment History"
-                            (via the Paid column) first. Only shown once a payment has actually
-                            been logged for this client — nothing to edit/delete before then. */}
-                        {lastPayment && (
-                          <>
-                            <button
-                              title={`Edit Renewal #${lastPayment.renewal_sequence} payment`}
-                              onClick={(e) => {
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
-                                setPendingEditPaymentId(lastPayment.id);
-                                setPaymentHistoryClientId(client.id);
-                              }}
-                              className="p-1.5 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60 transition-colors"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              disabled={deletingPaymentId === lastPayment.id}
-                              title={`Delete Renewal #${lastPayment.renewal_sequence} payment`}
-                              onClick={async () => {
-                                if (
-                                  !window.confirm(
-                                    `Delete this payment (${lastPayment.amount_paid.toLocaleString()}) for "${client.name}"? This also removes its uploaded files. This cannot be undone.`
-                                  )
-                                ) {
-                                  return;
-                                }
-                                setRowDeleteError(null);
-                                setDeletingPaymentId(lastPayment.id);
-                                try {
-                                  await onDeleteRenewalPayment(lastPayment.id);
-                                } catch (err) {
-                                  setRowDeleteError({
-                                    clientId: client.id,
-                                    message: err instanceof Error ? err.message : 'Could not delete this payment.',
-                                  });
-                                } finally {
-                                  setDeletingPaymentId(null);
-                                }
-                              }}
-                              className="p-1.5 rounded-lg text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                      {rowDeleteError?.clientId === client.id && (
-                        <p className="text-[11px] text-rose-400 mt-1 max-w-[220px]">{rowDeleteError.message}</p>
-                      )}
-                    </td>
+                    <td className="p-3.5">{renderRowActions(client)}</td>
                   </tr>
                 );
               })}
@@ -712,12 +715,99 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         </div>
       )}
 
+      {/* Phone layout for the same Due/Achievements list — stacked cards instead of a 9-column
+          table. Shown only under md (the table above takes over from md and up). */}
+      {activeSubTab !== 'performance' && (
+        <div className="md:hidden space-y-2.5">
+          {rows.map((client) => {
+            const remaining = remainingForCycle(client);
+            const hasRemaining = remaining != null && remaining > 0;
+            const renewalValue = effectiveRenewalValue(client);
+            return (
+              <div
+                key={client.id}
+                className={`rounded-2xl border border-stone-800/60 shadow-lg p-3.5 space-y-2.5 ${
+                  hasRemaining ? 'bg-amber-500/[0.08]' : 'bg-stone-900/60'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-bold text-stone-200 text-sm">
+                    {client.name}
+                    {hasRemaining && <AlertTriangle className="inline-block w-3.5 h-3.5 text-amber-400 ml-1.5" />}
+                    {client.am_renewal_registered_by && (
+                      <span className="block mt-1 w-fit px-1.5 py-0.5 rounded-full text-[10px] font-normal bg-purple-700 text-white">
+                        Self-added
+                      </span>
+                    )}
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-stone-400 shrink-0">
+                    <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Renewal Date</div>
+                    <div className="text-stone-300 font-mono">{client.renewal_date || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Duration</div>
+                    <div className="text-stone-300">{formatDuration(effectiveDurationMonths(client))}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Renewal Value</div>
+                    <div className="text-stone-200 font-mono">
+                      {renewalValue != null ? renewalValue.toLocaleString() : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Paid</div>
+                    <div className="text-emerald-400 font-mono">
+                      {clientRenewalPayments.some((p) => p.client_id === client.id) ? (
+                        <button
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                            setPaymentHistoryClientId(client.id);
+                          }}
+                          className="underline decoration-dotted underline-offset-2"
+                          title="View, edit or delete this client's logged payments"
+                        >
+                          {paidForCycle(client).toLocaleString()}
+                        </button>
+                      ) : (
+                        paidForCycle(client).toLocaleString()
+                      )}
+                    </div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Remaining</div>
+                    <div className={`font-mono ${hasRemaining ? 'text-amber-400 font-bold' : 'text-stone-400'}`}>
+                      {remaining != null ? remaining.toLocaleString() : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-xs pt-1 border-t border-stone-800/50">{renderRenewalHistoryCell(client)}</div>
+
+                <div className="pt-1 border-t border-stone-800/50">{renderRowActions(client)}</div>
+              </div>
+            );
+          })}
+          {rows.length === 0 && (
+            <p className="p-6 text-center text-stone-500 text-xs rounded-2xl border border-stone-800/60 bg-stone-900/60">
+              No clients in this view.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Team Performance — its own tab, not shown alongside the client list, and visible only to
           management/Team Lead (an am_agent never sees or can land on this tab). */}
       {activeSubTab === 'performance' && (isManagement || isTeamLead) && (
-        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-4">
+        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-4 overflow-x-auto">
           <h3 className="text-sm font-bold text-stone-200 mb-3">Team Performance This Month</h3>
-          <table className="w-full text-sm">
+          <table className="w-full text-sm min-w-[480px]">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60">
                 <th className="p-2.5">Employee</th>
