@@ -36,6 +36,7 @@ import {
   CapacityLogRecord,
   ExtraNoteRecord,
   UserRole,
+  TaskTypeRecord,
 } from '../types/database';
 import { getRoleInfo, isBuiltInRole } from '../data/roles';
 import { getActiveCustomRole } from '../data/customRoles';
@@ -44,7 +45,8 @@ import { resolveDailyTaskTarget } from '../lib/designerScheduling';
 import { isTeamLeadRole, isCreativeCapacityRole, resolveCapacityLimit, getUserCapacityData as getSharedUserCapacityData } from '../lib/capacity';
 import { isTaskDone, resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { getEmployeesByDepartment } from '../lib/departmentStaffing';
-import { getTodayStr } from '../lib/employeeWork';
+import { getTodayStr, sumDeliveredTodayPoints, toCairoDateStr } from '../lib/employeeWork';
+import { getTaskTypePoints, buildTaskTypePointsMap } from '../lib/taskTypePoints';
 import { ImportDataModal } from './ImportDataModal';
 
 interface CapacityManagementProps {
@@ -56,6 +58,10 @@ interface CapacityManagementProps {
   taskAssignees: TaskAssigneeRecord[];
   assignments: AssignmentRecord[];
   capacityLogs: CapacityLogRecord[];
+  // Creative points system (owner's brief, 2026-12-01) — admin-editable points live on
+  // task_types.points now (20270216100000_task_types_points_column.sql), so every points figure
+  // on this dashboard is resolved from the live list here, never a hardcoded value.
+  taskTypes: TaskTypeRecord[];
   currentUser?: UserRecord;
   onUpdateUserCapacity: (userId: string, newLimit: number) => Promise<void>;
   onLogCapacity?: (agentId: string, date: string, count: number) => Promise<void>;
@@ -85,6 +91,7 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
   taskAssignees,
   assignments,
   capacityLogs,
+  taskTypes,
   currentUser,
   onUpdateUserCapacity,
   onLogCapacity,
@@ -94,6 +101,10 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
 }) => {
   // View mode
   const [viewMode, setViewMode] = useState<ViewMode>('cards');
+
+  // Creative points system — built once per render of the whole list, not once per card/row
+  // (see buildTaskTypePointsMap's own comment).
+  const taskTypePointsMap = useMemo(() => buildTaskTypePointsMap(taskTypes), [taskTypes]);
 
   // Filters
   const [selectedDepartment, setSelectedDepartment] = useState<string>('all');
@@ -910,6 +921,29 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
                 // table view already uses (PR #113, 20261115000000_daily_task_target.sql), not
                 // handleStartEdit/onUpdateUserCapacity.
                 const isCreativeRole = isCreativeCapacityRole(item.user.role);
+                // Creative points system (owner's brief, 2026-12-01) — two complementary figures,
+                // both derived live from already-loaded tasks/taskAssignees (no extra queries, no
+                // stored aggregate, so an assignment, reassignment, completion, or task-type edit
+                // is reflected on the very next render):
+                //   - pointsToday: same "today" (Africa/Cairo) delivered-today measure the
+                //     existing Used/Daily Target gauge already uses (getUserCapacityData calls
+                //     countDeliveredToday internally) — just summed as points instead of counted
+                //     as 1 per task. Shown ALONGSIDE the existing task-count gauge, not replacing
+                //     it: daily_task_target is an admin-set tasks/day number, and silently
+                //     reinterpreting it as a points/day number would misrepresent every already-
+                //     configured target without her explicit decision to redefine it (flagged in
+                //     the delivery report).
+                //   - activePoints: the points-weighted size of this employee's CURRENT open
+                //     workload (item.activeTasks, already resolved via resolveTaskAssigneeIds) —
+                //     a Logo (5 pts) and a Post (1 pt) both count as "1 active task" today; this
+                //     is the workload-by-weight figure the brief's "total points per Creative
+                //     employee" asks for.
+                const pointsToday = isCreativeRole
+                  ? sumDeliveredTodayPoints(item.user.id, tasks, taskAssignees, toCairoDateStr(new Date().toISOString()), taskTypePointsMap)
+                  : 0;
+                const activePoints = isCreativeRole
+                  ? item.activeTasks.reduce((sum, t) => sum + getTaskTypePoints(t.task_type, taskTypePointsMap), 0)
+                  : 0;
                 const isEditingDailyTarget = editingDailyTargetUserId === item.user.id;
                 const canEditDailyTarget =
                   !!onUpdateUserDailyTaskTarget &&
@@ -1008,6 +1042,9 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
                           <p className="text-sm font-bold text-white mt-0.5">
                             {item.usedCapacity}
                           </p>
+                          {isCreativeRole && (
+                            <p className="text-[9px] text-purple-300 mt-0.5">{pointsToday} pts today</p>
+                          )}
                         </div>
                         <div>
                           <p className="text-[10px] text-stone-400">Remaining (Buffer)</p>
@@ -1190,7 +1227,12 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
                             <div className="flex items-center justify-between text-[11px] text-stone-400 mb-1">
                               <span className="flex items-center gap-1">
                                 <CheckSquare className="w-3 h-3 text-purple-400" />
-                                <span>Active Assigned Tasks ({item.activeTasks.length}):</span>
+                                <span>
+                                  Active Assigned Tasks ({item.activeTasks.length}):
+                                  {isCreativeRole && (
+                                    <span className="text-purple-300 font-semibold"> {activePoints} pts</span>
+                                  )}
+                                </span>
                               </span>
                             </div>
                             {item.activeTasks.length > 0 ? (
@@ -1267,6 +1309,12 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
               <tbody className="divide-y divide-stone-800/60">
                 {filteredUserData.map((item) => {
                   const roleBadge = getRoleBadge(item.user.role);
+                  // Same Creative points figures as the card view above — see that view's own
+                  // comment for why these are additive, not a replacement of Used Capacity.
+                  const isCreativeRoleRow = isCreativeCapacityRole(item.user.role);
+                  const pointsTodayRow = isCreativeRoleRow
+                    ? sumDeliveredTodayPoints(item.user.id, tasks, taskAssignees, toCairoDateStr(new Date().toISOString()), taskTypePointsMap)
+                    : 0;
 
                   let statusBadgeText = 'Available';
                   let statusBadgeBg = 'rgba(169, 245, 193, 0.15)';
@@ -1371,6 +1419,9 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
                       </td>
                       <td className="p-3.5 text-center font-bold text-white">
                         {item.usedCapacity}
+                        {isCreativeRoleRow && (
+                          <p className="text-[9px] font-normal text-purple-300 mt-0.5">{pointsTodayRow} pts</p>
+                        )}
                       </td>
                       <td
                         className={`p-3.5 text-center font-bold ${item.isUntracked ? 'text-stone-400' : ''}`}

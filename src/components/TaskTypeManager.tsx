@@ -29,15 +29,21 @@ const groupKey = (row: TaskTypeRecord) => `${row.scope_type}::${row.scope_value}
  * CrossTeamTaskBoard's create/edit forms. Rows are grouped by scope (a team or a role); within a
  * group, reordering swaps sort_order with the adjacent row. There is no delete: retiring a type
  * sets is_active=false instead, so tasks that already reference it keep a valid reference.
+ *
+ * points (20270216100000_task_types_points_column.sql, owner's 2026-12-01 follow-up): a real,
+ * admin-editable column, set here when adding a type and changed here alongside the label when
+ * editing one — never hardcoded in code. 0 is the default/no-points value.
  */
 export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onCreate, onUpdate, onClose }) => {
   const [newScopeType, setNewScopeType] = useState<ScopeType>('team');
   const [newScopeValue, setNewScopeValue] = useState<string>(getOperationalTeams()[0]);
   const [newLabel, setNewLabel] = useState('');
   const [newIsOther, setNewIsOther] = useState(false);
+  const [newPoints, setNewPoints] = useState('0');
   const [isAddingNew, setIsAddingNew] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
+  const [editPoints, setEditPoints] = useState('0');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -58,6 +64,7 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
       return;
     }
     const existingInGroup = groups.get(`${newScopeType}::${newScopeValue}`) || [];
+    const parsedPoints = parseInt(newPoints, 10);
     setIsSaving(true);
     setErrorMsg('');
     try {
@@ -68,9 +75,11 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
         is_other: newIsOther,
         sort_order: existingInGroup.length,
         is_active: true,
+        points: Number.isNaN(parsedPoints) || parsedPoints < 0 ? 0 : parsedPoints,
       });
       setNewLabel('');
       setNewIsOther(false);
+      setNewPoints('0');
       setIsAddingNew(false);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to add this task type.');
@@ -82,6 +91,7 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
   const startEdit = (row: TaskTypeRecord) => {
     setEditingId(row.id);
     setEditLabel(row.label);
+    setEditPoints(String(row.points ?? 0));
   };
 
   const handleSaveEdit = async () => {
@@ -91,10 +101,15 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
       setErrorMsg('Label cannot be empty.');
       return;
     }
+    const parsedPoints = parseInt(editPoints, 10);
+    if (Number.isNaN(parsedPoints) || parsedPoints < 0) {
+      setErrorMsg('Points must be 0 or a positive whole number.');
+      return;
+    }
     setIsSaving(true);
     setErrorMsg('');
     try {
-      await onUpdate(editingId, { label });
+      await onUpdate(editingId, { label, points: parsedPoints });
       setEditingId(null);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to save this task type.');
@@ -188,6 +203,14 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
                             onChange={(e) => setEditLabel(e.target.value)}
                             className="flex-1 px-2.5 py-1.5 rounded-lg text-xs bg-stone-900 border border-stone-800 text-white"
                           />
+                          <input
+                            type="number"
+                            min={0}
+                            value={editPoints}
+                            onChange={(e) => setEditPoints(e.target.value)}
+                            title="Points"
+                            className="w-16 px-2 py-1.5 rounded-lg text-xs bg-stone-900 border border-stone-800 text-white"
+                          />
                           <button
                             onClick={() => setEditingId(null)}
                             className="px-2.5 py-1 rounded-lg text-[11px] text-stone-400 hover:text-white"
@@ -210,6 +233,14 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
                               {row.label}
                               {row.is_other && <span className="ml-1.5 text-[10px] text-amber-400">(Other)</span>}
                               {!row.is_active && <span className="ml-1.5 text-[10px] text-stone-500">Inactive</span>}
+                              {/* Live, admin-editable value from task_types.points (set via the
+                                  "Edit" action below) — never hardcoded in code. 0 pts is a real,
+                                  intentional value (e.g. non-Creative types), not missing data. */}
+                              {row.points > 0 && (
+                                <span className="ml-1.5 text-[10px] font-bold text-purple-300">
+                                  {row.points} pts
+                                </span>
+                              )}
                             </p>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
@@ -289,6 +320,17 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
               placeholder="Task type label"
               className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-stone-900 border border-stone-800 text-white"
             />
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] text-stone-400">Points:</label>
+              <input
+                type="number"
+                min={0}
+                value={newPoints}
+                onChange={(e) => setNewPoints(e.target.value)}
+                className="w-20 px-2.5 py-1.5 rounded-lg text-xs bg-stone-900 border border-stone-800 text-white"
+              />
+              <span className="text-[10px] text-stone-500">(0 if this type isn't part of a points system)</span>
+            </div>
             <label className="flex items-center gap-1.5 text-[11px] text-stone-300">
               <input type="checkbox" checked={newIsOther} onChange={(e) => setNewIsOther(e.target.checked)} />
               This is the "Other" option (shows a free-text input on the task form)

@@ -30,11 +30,14 @@ const stopEnterSubmit = (e: React.KeyboardEvent) => {
 
 /**
  * Inline, manager-only (executive/head_of_technical — gated by the caller) Task Type management
- * panel, shared between CrossTeamTaskBoard's create and edit forms so the add/rename/deactivate
+ * panel, shared between CrossTeamTaskBoard's create and edit forms so the add/edit/deactivate
  * flow doesn't exist twice. Writes go through the same onCreateTaskType/onUpdateTaskType props
  * CrossTeamTaskBoard already receives (direct supabase.from('task_types') calls in App.tsx — see
  * handleCreateTaskType/handleUpdateTaskType — never the proxied client). There is no delete
- * control: task_types has no DELETE policy, so retiring a type is always a deactivation.
+ * control: task_types has no DELETE policy (deliberately — a retired type's id must stay valid
+ * for every historical task that already references it), so retiring a type is always a
+ * deactivation; "Edit" below covers both label and points (owner's 2026-12-01 follow-up — points
+ * is a real, admin-editable column now, never hardcoded in code).
  */
 export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
   taskTypes,
@@ -47,6 +50,7 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
   const [panel, setPanel] = useState<Panel>(null);
   const [newLabel, setNewLabel] = useState('');
   const [newIsOther, setNewIsOther] = useState(false);
+  const [newPoints, setNewPoints] = useState('0');
   const [scopeChoice, setScopeChoice] = useState<'team' | 'role'>(scopeRole ? 'role' : 'team');
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -56,8 +60,9 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
   // hasn't necessarily re-rendered with the parent's updated taskTypes state yet — so the match
   // is done reactively in the effect below instead of synchronously after the await.
   const [pendingSelect, setPendingSelect] = useState<{ scope_type: 'team' | 'role'; scope_value: string; label: string } | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editLabelValue, setEditLabelValue] = useState('');
+  const [editPointsValue, setEditPointsValue] = useState('0');
 
   // If the assignee is cleared while "Role" is chosen, fall back to "Team" rather than leaving a
   // disabled option selected.
@@ -105,6 +110,7 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
     const existingCount = taskTypes.filter(
       (t) => t.scope_type === scopeChoice && t.scope_value === scopeValue
     ).length;
+    const parsedPoints = parseInt(newPoints, 10);
     setIsSaving(true);
     setErrorMsg('');
     try {
@@ -115,10 +121,12 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
         is_other: newIsOther,
         sort_order: existingCount,
         is_active: true,
+        points: Number.isNaN(parsedPoints) || parsedPoints < 0 ? 0 : parsedPoints,
       });
       setPendingSelect({ scope_type: scopeChoice, scope_value: scopeValue, label });
       setNewLabel('');
       setNewIsOther(false);
+      setNewPoints('0');
       setPanel(null);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to add this task type.');
@@ -127,24 +135,30 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
     }
   };
 
-  const startRename = (row: TaskTypeRecord) => {
+  const startEdit = (row: TaskTypeRecord) => {
     setErrorMsg('');
-    setRenamingId(row.id);
-    setRenameValue(row.label);
+    setEditingId(row.id);
+    setEditLabelValue(row.label);
+    setEditPointsValue(String(row.points ?? 0));
   };
 
-  const handleSaveRename = async () => {
-    if (!renamingId) return;
-    const label = renameValue.trim();
+  const handleSaveEdit = async () => {
+    if (!editingId) return;
+    const label = editLabelValue.trim();
     if (!label) {
       setErrorMsg('Label cannot be empty.');
+      return;
+    }
+    const parsedPoints = parseInt(editPointsValue, 10);
+    if (Number.isNaN(parsedPoints) || parsedPoints < 0) {
+      setErrorMsg('Points must be 0 or a positive whole number.');
       return;
     }
     setIsSaving(true);
     setErrorMsg('');
     try {
-      await onUpdateTaskType(renamingId, { label });
-      setRenamingId(null);
+      await onUpdateTaskType(editingId, { label, points: parsedPoints });
+      setEditingId(null);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to save this task type.');
     } finally {
@@ -224,6 +238,18 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
             <input type="checkbox" checked={newIsOther} onChange={(e) => setNewIsOther(e.target.checked)} />
             This is the "Other" option (free-text on the task form)
           </label>
+          <label className="flex items-center gap-1.5 text-[11px] text-stone-300">
+            <span>Points:</span>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              value={newPoints}
+              onChange={(e) => setNewPoints(e.target.value)}
+              className="w-16 px-2 py-1 rounded-lg text-[11px] bg-stone-900 border border-stone-800 text-white font-bold text-center"
+            />
+            <span className="text-stone-500">(0 if this type isn't part of a points system)</span>
+          </label>
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -259,26 +285,35 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
               className="flex items-center justify-between gap-2 py-1"
               style={{ opacity: row.is_active ? 1 : 0.55 }}
             >
-              {renamingId === row.id ? (
-                <div className="flex items-center gap-1.5 flex-1">
+              {editingId === row.id ? (
+                <div className="flex items-center gap-1.5 flex-1 flex-wrap">
                   <input
                     type="text"
                     dir="auto"
                     autoFocus
-                    value={renameValue}
-                    onChange={(e) => setRenameValue(e.target.value)}
-                    className="flex-1 px-2 py-1 rounded-lg text-[11px] bg-stone-900 border border-stone-800 text-white"
+                    value={editLabelValue}
+                    onChange={(e) => setEditLabelValue(e.target.value)}
+                    className="flex-1 min-w-[80px] px-2 py-1 rounded-lg text-[11px] bg-stone-900 border border-stone-800 text-white"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={editPointsValue}
+                    onChange={(e) => setEditPointsValue(e.target.value)}
+                    title="Points"
+                    className="w-14 px-2 py-1 rounded-lg text-[11px] bg-stone-900 border border-stone-800 text-white font-bold text-center"
                   />
                   <button
                     type="button"
-                    onClick={() => setRenamingId(null)}
+                    onClick={() => setEditingId(null)}
                     className="px-1.5 py-1 rounded-lg text-[11px] text-stone-400 hover:text-white"
                   >
                     <X className="w-3 h-3" />
                   </button>
                   <button
                     type="button"
-                    onClick={handleSaveRename}
+                    onClick={handleSaveEdit}
                     disabled={isSaving}
                     className="px-1.5 py-1 rounded-lg text-[11px] text-white bg-purple-600 hover:bg-purple-500 disabled:opacity-50"
                   >
@@ -291,14 +326,19 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
                     {row.label}
                     {row.is_other && <span className="ml-1 text-amber-400">(Other)</span>}
                     {!row.is_active && <span className="ml-1 text-stone-500">Inactive</span>}
+                    {/* Admin-editable points (20270216100000_task_types_points_column.sql) —
+                        "Edit" below changes this same value, never a hardcoded one. */}
+                    {row.points > 0 && (
+                      <span className="ml-1 font-bold text-purple-300">{row.points} pts</span>
+                    )}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => startRename(row)}
+                      onClick={() => startEdit(row)}
                       className="px-1.5 py-0.5 rounded-lg text-[10px] text-purple-300 hover:text-white hover:bg-purple-900/40"
                     >
-                      Rename
+                      Edit
                     </button>
                     <button
                       type="button"

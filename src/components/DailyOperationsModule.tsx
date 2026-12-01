@@ -47,11 +47,13 @@ import {
   TaskAssigneeRecord,
   TaskAttachmentRecord,
   TaskCommentRecord,
+  TaskTypeRecord,
   UserRole,
 } from '../types/database';
-import { getTodayStr, isTaskDueToday, isTaskOverdueForAssignee, isTaskWorkloadOpen, sortTasksByPriorityThenDueDate, countDeliveredTodayByActor, DeliveryEventRow } from '../lib/employeeWork';
+import { getTodayStr, isTaskDueToday, isTaskOverdueForAssignee, isTaskWorkloadOpen, sortTasksByPriorityThenDueDate, countDeliveredTodayByActor, sumDeliveredTodayPointsByActor, DeliveryEventRow } from '../lib/employeeWork';
 import { isActiveEmployee, canHardDeleteTasks } from '../lib/permissions';
-import { TEAM_LEAD_ROLES, resolveDailyWorkCapacityLimit } from '../lib/capacity';
+import { TEAM_LEAD_ROLES, resolveDailyWorkCapacityLimit, isCreativeCapacityRole } from '../lib/capacity';
+import { buildTaskTypePointsMap } from '../lib/taskTypePoints';
 import { resolveDailyTaskTarget } from '../lib/designerScheduling';
 import { TASK_STATUS_ORDER, isTaskDone, canCloseTask, canSubmitTaskForClosing, canShowDoneLink, parseDoneLinks, resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { computeTaskDeletionPreview, collectTaskSubtreeIds, StagedTaskAttachment } from '../lib/taskOperations';
@@ -81,6 +83,10 @@ interface DailyOperationsModuleProps {
   // Only read for computeTaskDeletionPreview's own count below (Task Delete confirm modal) —
   // same already-RLS-scoped App.tsx state CrossTeamTaskBoard.tsx uses for the exact same purpose.
   taskComments?: TaskCommentRecord[];
+  // Creative points system (owner's brief, 2026-12-01) — admin-editable points now live on
+  // task_types.points, resolved live here, same as everywhere else (CapacityManagement.tsx,
+  // EmployeePerformancePage.tsx).
+  taskTypes: TaskTypeRecord[];
   // App.tsx now only bulk-loads comments/attachments for still-open tasks (see its own comment on
   // loadedTaskThreadIdsRef) — called the moment a task's Details modal opens, and again with the
   // whole selection right before the bulk-delete preview needs real counts, so a closed/archived
@@ -145,6 +151,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
   taskDeliveryEvents = [],
   taskAttachments = [],
   taskComments = [],
+  taskTypes,
   onEnsureTaskThreadLoaded,
   onEnsureTaskThreadsLoaded,
   users,
@@ -331,6 +338,21 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
     [taskDeliveryEvents, taskAssignees, effectiveEmployee.id, effectiveTodayStr]
   );
   const dailyTaskTarget = useMemo(() => resolveDailyTaskTarget(effectiveEmployee), [effectiveEmployee]);
+  const taskTypePointsMap = useMemo(() => buildTaskTypePointsMap(taskTypes), [taskTypes]);
+  // Creative points system (owner's brief, 2026-12-01) — employee-facing "Delivered Today" card,
+  // points instead of (really: alongside) plain task count. Same event-sourced data as
+  // deliveredToday above, just summed as points — see sumDeliveredTodayPointsByActor's own
+  // comment for why this never double-counts a task delivered more than once today, and why a
+  // task-type edit on an already-delivered task is picked up on the next render, not frozen.
+  // Added as its own figure rather than replacing dailyTaskTarget's units (tasks/day, admin-set) —
+  // see CapacityManagement.tsx's identical reasoning on this same owner's-decision point.
+  const pointsToday = useMemo(
+    () =>
+      isCreativeCapacityRole(effectiveEmployee.role)
+        ? sumDeliveredTodayPointsByActor(effectiveEmployee.id, taskDeliveryEvents, taskAssignees, tasks, effectiveTodayStr, taskTypePointsMap)
+        : 0,
+    [taskDeliveryEvents, taskAssignees, tasks, effectiveEmployee.id, effectiveEmployee.role, effectiveTodayStr, taskTypePointsMap]
+  );
 
   // Helper date functions — shared with MyWorkHub.tsx via lib/employeeWork.ts. isOverdue uses
   // isTaskOverdueForAssignee (not the plain isTaskOverdue): only Workload-open statuses can ever
@@ -523,6 +545,11 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
       const rate = isUntracked ? 0 : Math.round((active.length / limit) * 100);
       const deliveredToday = countDeliveredTodayByActor(member.id, taskDeliveryEvents, taskAssignees, effectiveTodayStr);
       const dailyTarget = resolveDailyTaskTarget(member);
+      // Same points figure as the self-view card above, for the manager's per-member summary —
+      // see pointsToday's own comment.
+      const pointsToday = isCreativeCapacityRole(member.role)
+        ? sumDeliveredTodayPointsByActor(member.id, taskDeliveryEvents, taskAssignees, tasks, effectiveTodayStr, taskTypePointsMap)
+        : 0;
 
       return {
         member,
@@ -533,13 +560,14 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
         blockedCount: blocked.length,
         editingCount: editing.length,
         deliveredToday,
+        pointsToday,
         dailyTarget,
         limit,
         isUntracked,
         rate,
       };
     });
-  }, [teamMembers, tasks, taskAssignees, taskDeliveryEvents, todayStr, effectiveTodayStr]);
+  }, [teamMembers, tasks, taskAssignees, taskDeliveryEvents, todayStr, effectiveTodayStr, taskTypePointsMap]);
 
   // Daily Logs filtered for current employee or team — sorted by the log's own `date` (newest
   // first), then by `created_at` as a tiebreaker for logs sharing the same date, so a backdated
@@ -1102,6 +1130,9 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
                     deliveredToday
                   )}
                 </p>
+                {isCreativeCapacityRole(effectiveEmployee.role) && (
+                  <p className="text-[10px] text-purple-300 mt-0.5">{pointsToday} pts today</p>
+                )}
               </div>
             </div>
 
@@ -2110,6 +2141,9 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
                           Delivered: {item.deliveredToday}{item.dailyTarget !== null ? ` / ${item.dailyTarget}` : ''}
                           {item.dailyTarget !== null && item.deliveredToday > item.dailyTarget && (
                             <span className="text-emerald-400"> (+{item.deliveredToday - item.dailyTarget})</span>
+                          )}
+                          {isCreativeCapacityRole(item.member.role) && (
+                            <span className="text-purple-300"> · {item.pointsToday} pts</span>
                           )}
                         </span>
                       </div>
