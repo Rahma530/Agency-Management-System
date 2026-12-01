@@ -1,42 +1,46 @@
 // Client Renewals page: "number of employees handling this client" column.
 //
-// Owner-confirmed (2026-11-18): the package is read off the client's existing services/
-// other_services fields (same ones used everywhere else — see clientServices.ts), and the
-// headcounts themselves are fixed numbers, not computed from any live team-assignment data:
-//   الباقة الشاملة (seo + social_media + media_buying, no interface): 14
-//   الباقة الشاملة + واجهة (the above + interface): 16
-//   إعلانات فقط (media_buying only): 8
-//   سيو فقط (seo only): 9
-//   إنشاء فقط (creation only): 6
-// Any other combination has no agreed number yet — returns null rather than guessing, so the
-// column can show "—" instead of a wrong figure.
+// Owner-replaced formula (2026-12-01, supersedes the 2026-11-18 fixed-combination table this
+// file used to have): every client carries 4 "أساسيين" (base) headcount unconditionally — even
+// one with zero services registered yet — and each registered service then ADDS its own
+// headcount on top, summed when a client has more than one service (owner's own wording: "مع
+// الجمع في حالة تعدد الخدمات"):
+//   أساسي (base, always):              4
+//   + إعلانات (media_buying):          4
+//   + سيو (seo):                       5
+//   + سوشيال ميديا (social_media):     4
+//   + إنشاء (creation):                2
+//   + واجهة (interface):               2
+// 'interface' wasn't named in the 2026-12-01 brief itself, but the owner confirmed (same day,
+// follow-up) to reuse the number implied by the superseded table's own two "شاملة" buckets —
+// شاملة+واجهة (16) minus شاملة alone (14) — i.e. +2, same role interface always played before.
+// 'graphic_design' stays at +0: it's injected as an always-on baseline for every client
+// regardless of selection (see getClientServices's own note), so it was never one of the table's
+// countable services either, in both the old and new formula.
+// 'branding' (الهوية البصرية) is still genuinely unconfirmed: unlike interface, the superseded
+// table never gave it a number in any bucket (no combination involving it was ever defined), so
+// there is no "number already said before" to reuse for it. Still +0 until she gives one.
+//
+// Unlike the superseded table, this never returns null: a brand-new client with no services at
+// all is still exactly 4 (the base), not "—".
 
 import type { ServiceType } from '../types/database';
 import { getClientServices } from './clientServices';
 
-const CORE_THREE: ServiceType[] = ['seo', 'social_media', 'media_buying'];
+const SERVICE_HEADCOUNT: Partial<Record<ServiceType, number>> = {
+  media_buying: 4,
+  seo: 5,
+  social_media: 4,
+  creation: 2,
+  interface: 2,
+};
 
-const hasExactly = (resolved: Set<ServiceType>, expected: ServiceType[]): boolean =>
-  resolved.size === expected.length && expected.every((s) => resolved.has(s));
+const BASE_HEADCOUNT = 4;
 
 export function getRenewalTeamSize(client: {
   services?: string[] | null;
   other_services?: string[] | null;
-}): number | null {
-  // graphic_design is injected as a baseline for every client regardless of what's actually
-  // selected (see getClientServices's own note) — excluded here so it never counts as "an extra
-  // service" that breaks the exact-match buckets below (e.g. a seo-only client must still match
-  // the سيو bucket even though graphic_design is technically present too).
-  const resolved = new Set(getClientServices(client).filter((s) => s !== 'graphic_design') as ServiceType[]);
-
-  const hasAllCore = CORE_THREE.every((s) => resolved.has(s));
-  const hasInterface = resolved.has('interface');
-
-  if (hasAllCore && hasInterface) return 16; // الباقة الشاملة + واجهة
-  if (hasAllCore && !hasInterface) return 14; // الباقة الشاملة
-  if (hasExactly(resolved, ['media_buying'])) return 8; // إعلانات
-  if (hasExactly(resolved, ['seo'])) return 9; // سيو
-  if (hasExactly(resolved, ['creation'])) return 6; // إنشاء
-
-  return null;
+}): number {
+  const resolved = getClientServices(client) as ServiceType[];
+  return resolved.reduce((total, service) => total + (SERVICE_HEADCOUNT[service] ?? 0), BASE_HEADCOUNT);
 }
