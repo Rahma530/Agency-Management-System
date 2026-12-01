@@ -4182,6 +4182,27 @@ export default function App() {
       ]);
 
       // Batch 5 — contracts/renewals + remaining attachment/connection tables.
+      //
+      // client_renewal_payments / renewal_employee_targets / client_upsells are read ONLY by
+      // ClientRenewalsPage.tsx (confirmed via a repo-wide search -- no other component references
+      // any of the three) -- and that page itself is only ever shown to the same 4 roles that
+      // have 'renewals' in roles.ts's allowedModules: executive, head_of_technical, am_team_lead,
+      // am_agent. Every other role (sales, media_buying_*, seo_*, social_media_*, creative,
+      // marketing_manager, ...) was unconditionally paying for these three fetches on every single
+      // login with zero use for the result -- skipped here for 2026-12-01's Renewals-tab
+      // performance pass, on top of the RLS fix in 20270215000000_renewal_tab_rls_performance.sql.
+      // (client_contracts and client_renewal_events are NOT skipped the same way: client_contracts
+      // is also read by Sales' own contract flow, and client_renewal_events backs renewal-history
+      // displays inside ClientDashboard/ServiceBriefsRoutingView that other roles do see.)
+      //
+      // One accepted, deliberately-unfixed edge case: renewal_employee_targets_select_rls also
+      // lets an employee see their OWN target row regardless of role (employee_id = caller) -- in
+      // practice only AM-side employees ever have one (targets are only ever set from this same
+      // page), so this is a cosmetic-only gap if a role ever changes after a target was set, not a
+      // security concern (RLS still enforces this correctly if the row IS fetched elsewhere).
+      const canAccessRenewalsTab = ['executive', 'head_of_technical', 'am_team_lead', 'am_agent'].includes(
+        authenticatedUser?.role || ''
+      );
       await Promise.all([
         runTask('client contracts', async () => {
           const { data: contractData, error: contractErr } = await supabase.from('client_contracts').select('*');
@@ -4192,6 +4213,7 @@ export default function App() {
         // client_renewal_payments + renewal_employee_targets (Client Renewals page, 2026-11-18).
         // RLS already scopes both to what the caller can see, same convention as client_contracts.
         runTask('client renewal payments', async () => {
+          if (!canAccessRenewalsTab) return;
           const { data: renewalPaymentData, error: renewalPaymentErr } = await supabase
             .from('client_renewal_payments')
             .select('*');
@@ -4200,6 +4222,7 @@ export default function App() {
           }
         }),
         runTask('renewal employee targets', async () => {
+          if (!canAccessRenewalsTab) return;
           const { data: renewalTargetData, error: renewalTargetErr } = await supabase
             .from('renewal_employee_targets')
             .select('*');
@@ -4211,6 +4234,7 @@ export default function App() {
         // in the same transaction as the clients patch it causes. RLS scopes this the same way as
         // client_renewal_payments.
         runTask('client upsells', async () => {
+          if (!canAccessRenewalsTab) return;
           const { data: upsellData, error: upsellErr } = await supabase.from('client_upsells').select('*');
           if (!upsellErr && upsellData) {
             setClientUpsells(upsellData as ClientUpsellRecord[]);
