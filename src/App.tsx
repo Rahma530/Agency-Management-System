@@ -7768,6 +7768,148 @@ export default function App() {
     showNotification('Renewal payment recorded.');
   };
 
+  // Edit a confirmed renewal's two dates — delegates every permission/validation check to
+  // update_client_renewal_event (20270213000000_am_renewal_crud.sql); on success just patches the
+  // one row in local state.
+  const handleUpdateClientRenewalEvent = async (
+    eventId: string,
+    patch: { completed_target_date: string; actual_renewal_date: string }
+  ) => {
+    if (!supabaseActive) {
+      showNotification('Editing a renewal record requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.rpc('update_client_renewal_event', {
+      p_event_id: eventId,
+      p_completed_target_date: patch.completed_target_date,
+      p_actual_renewal_date: patch.actual_renewal_date,
+    });
+    if (error) {
+      console.error('update_client_renewal_event error:', error);
+      throw error;
+    }
+
+    setClientRenewalEvents((prev) =>
+      prev.map((e) =>
+        e.id === eventId
+          ? { ...e, completed_target_date: patch.completed_target_date, actual_renewal_date: patch.actual_renewal_date }
+          : e
+      )
+    );
+    showNotification('Renewal record updated.');
+  };
+
+  // Delete any confirmed renewal for a client — not just the latest (2026-12-01: delete now
+  // behaves like a normal feature on every row). delete_client_renewal_event never renumbers the
+  // rows left behind (that would silently reassign client_renewal_payments rows tied to a
+  // specific renewal_sequence to the wrong cycle); it only recomputes
+  // clients.renewal_history_count as the highest renewal_sequence still remaining. Mirror that
+  // exact recomputation locally (never a blind decrement) so it stays correct whether the deleted
+  // row was the latest one or a gap in the middle.
+  const handleDeleteClientRenewalEvent = async (eventId: string) => {
+    if (!supabaseActive) {
+      showNotification('Deleting a renewal record requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const event = clientRenewalEvents.find((e) => e.id === eventId);
+
+    const { error } = await supabase.rpc('delete_client_renewal_event', { p_event_id: eventId });
+    if (error) {
+      console.error('delete_client_renewal_event error:', error);
+      throw error;
+    }
+
+    const remainingForClient = event
+      ? clientRenewalEvents.filter((e) => e.client_id === event.client_id && e.id !== eventId)
+      : [];
+    const newMaxSequence = remainingForClient.reduce((max, e) => Math.max(max, e.renewal_sequence), 0);
+
+    setClientRenewalEvents((prev) => prev.filter((e) => e.id !== eventId));
+    if (event) {
+      setClients((prev) =>
+        prev.map((c) => (c.id === event.client_id ? { ...c, renewal_history_count: newMaxSequence } : c))
+      );
+    }
+    showNotification('Renewal record deleted.');
+  };
+
+  // Edit a logged payment's ledger fields only — never the uploaded files, client_id, recorded_by
+  // or created_at (update_client_renewal_payment whitelists exactly these four columns).
+  const handleUpdateClientRenewalPayment = async (
+    paymentId: string,
+    patch: {
+      renewalValue: number;
+      amountPaid: number;
+      paymentChannel: RenewalPaymentChannel;
+      renewalDurationMonths: 1 | 3 | 6 | 12;
+    }
+  ) => {
+    if (!supabaseActive) {
+      showNotification('Editing a payment record requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.rpc('update_client_renewal_payment', {
+      p_payment_id: paymentId,
+      p_renewal_value: patch.renewalValue,
+      p_amount_paid: patch.amountPaid,
+      p_payment_channel: patch.paymentChannel,
+      p_renewal_duration_months: patch.renewalDurationMonths,
+    });
+    if (error) {
+      console.error('update_client_renewal_payment error:', error);
+      throw error;
+    }
+
+    setClientRenewalPayments((prev) =>
+      prev.map((p) =>
+        p.id === paymentId
+          ? {
+              ...p,
+              renewal_value: patch.renewalValue,
+              amount_paid: patch.amountPaid,
+              payment_channel: patch.paymentChannel,
+              renewal_duration_months: patch.renewalDurationMonths,
+            }
+          : p
+      )
+    );
+    showNotification('Payment record updated.');
+  };
+
+  // Delete a logged payment — removes the uploaded Storage files first (screenshot + optional
+  // contract), then the metadata row itself via a direct delete relying on the new
+  // client_renewal_payments_delete_rls policy (no delete RPC exists for this table — same
+  // direct-delete pattern as handleDeleteClientContract above). If the Storage removal fails, the
+  // row is deliberately left in place rather than deleting a row whose files are now orphaned.
+  const handleDeleteClientRenewalPayment = async (paymentId: string) => {
+    const payment = clientRenewalPayments.find((p) => p.id === paymentId);
+    if (!payment) return;
+
+    if (supabaseActive) {
+      const pathsToRemove = payment.new_contract_path
+        ? [payment.transfer_screenshot_path, payment.new_contract_path]
+        : [payment.transfer_screenshot_path];
+      const { error: storageError } = await supabase.storage.from('client-renewal-payments').remove(pathsToRemove);
+      if (storageError) {
+        console.error('Supabase renewal-payment storage delete error:', storageError);
+        showNotification('Unable to remove this payment record.', 'info');
+        return;
+      }
+      const { error } = await supabase.from('client_renewal_payments').delete().eq('id', paymentId);
+      if (error) {
+        console.error('Supabase renewal-payment delete error:', error);
+        showNotification('Unable to remove this payment record.', 'info');
+        return;
+      }
+    }
+
+    setClientRenewalPayments((prev) => prev.filter((p) => p.id !== paymentId));
+    showNotification('Payment record deleted.');
+  };
+
   // AM Renewal page's "Upsell" event (2026-11-19): adds a service to a client's package AND
   // optionally bumps renewal_value — both through update_client_details (see
   // 20270115100000_update_client_details_add_renewal_value.sql), the same generic patch path
@@ -9553,6 +9695,10 @@ export default function App() {
                   onRecordRenewalPayment={handleRecordRenewalPayment}
                   onSetEmployeeTarget={handleSetRenewalEmployeeTarget}
                   onRecordUpsell={handleRecordRenewalUpsell}
+                  onUpdateRenewalEvent={handleUpdateClientRenewalEvent}
+                  onDeleteRenewalEvent={handleDeleteClientRenewalEvent}
+                  onUpdateRenewalPayment={handleUpdateClientRenewalPayment}
+                  onDeleteRenewalPayment={handleDeleteClientRenewalPayment}
                   onOpenNewClientEvent={
                     canRegisterClients
                       ? () => {

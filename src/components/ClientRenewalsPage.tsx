@@ -90,6 +90,22 @@ interface ClientRenewalsPageProps {
     patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }
   ) => Promise<void>;
   onOpenNewClientEvent?: () => void;
+  // Edit/delete for the two row types this page itself creates. Renewal events can only be
+  // deleted as "undo the latest one" (see 20270213000000_am_renewal_crud.sql) — the RPC itself
+  // enforces that and rejects anything else, this is just so the UI can grey out Delete on every
+  // row except the latest.
+  onUpdateRenewalEvent: (eventId: string, patch: { completed_target_date: string; actual_renewal_date: string }) => Promise<void>;
+  onDeleteRenewalEvent: (eventId: string) => Promise<void>;
+  onUpdateRenewalPayment: (
+    paymentId: string,
+    patch: {
+      renewalValue: number;
+      amountPaid: number;
+      paymentChannel: RenewalPaymentChannel;
+      renewalDurationMonths: 1 | 3 | 6 | 12;
+    }
+  ) => Promise<void>;
+  onDeleteRenewalPayment: (paymentId: string) => Promise<void>;
 }
 
 const currentMonthKey = () => new Date().toISOString().slice(0, 7); // "2026-11"
@@ -119,6 +135,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   onSetEmployeeTarget,
   onRecordUpsell,
   onOpenNewClientEvent,
+  onUpdateRenewalEvent,
+  onDeleteRenewalEvent,
+  onUpdateRenewalPayment,
+  onDeleteRenewalPayment,
 }) => {
   const isManagement = currentUser.role === 'executive' || currentUser.role === 'head_of_technical';
   const isTeamLead = currentUser.role === 'am_team_lead';
@@ -138,6 +158,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [paymentClientId, setPaymentClientId] = useState<string | null>(null);
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
   const [historyClientId, setHistoryClientId] = useState<string | null>(null);
+  const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
   // Anchor point for the Record Payment / Upsell popovers — set to the triggering button's
   // position so the popover opens right where the AM clicked, in place of a centered modal
   // (owner's 2026-11-19 request: "no need for a form in the middle of the screen, let me record
@@ -308,6 +329,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const paymentClient = paymentClientId ? clients.find((c) => c.id === paymentClientId) : null;
   const upsellClient = upsellClientId ? clients.find((c) => c.id === upsellClientId) : null;
   const historyClient = historyClientId ? clients.find((c) => c.id === historyClientId) : null;
+  const paymentHistoryClient = paymentHistoryClientId ? clients.find((c) => c.id === paymentHistoryClientId) : null;
 
   // Default anchor for popovers triggered from the search-first flows (Renewal/Upsell Events),
   // which have no specific row to anchor to — placed just under the top bar, roughly centered.
@@ -546,7 +568,23 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-stone-200 font-mono">
                       {renewalValue != null ? renewalValue.toLocaleString() : '—'}
                     </td>
-                    <td className="p-3.5 text-emerald-400 font-mono">{paidForCycle(client).toLocaleString()}</td>
+                    <td className="p-3.5 text-emerald-400 font-mono">
+                      {clientRenewalPayments.some((p) => p.client_id === client.id) ? (
+                        <button
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                            setPaymentHistoryClientId(client.id);
+                          }}
+                          className="underline decoration-dotted underline-offset-2 hover:text-emerald-300"
+                          title="View, edit or delete this client's logged payments"
+                        >
+                          {paidForCycle(client).toLocaleString()}
+                        </button>
+                      ) : (
+                        paidForCycle(client).toLocaleString()
+                      )}
+                    </td>
                     <td className={`p-3.5 font-mono ${hasRemaining ? 'text-amber-400 font-bold' : 'text-stone-400'}`}>
                       {remaining != null ? remaining.toLocaleString() : '—'}
                     </td>
@@ -669,6 +707,19 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           events={clientRenewalEventsByClientId[historyClient.id] || []}
           anchor={popoverAnchor}
           onClose={() => setHistoryClientId(null)}
+          onUpdate={onUpdateRenewalEvent}
+          onDelete={onDeleteRenewalEvent}
+        />
+      )}
+
+      {paymentHistoryClient && (
+        <PaymentHistoryPopover
+          client={paymentHistoryClient}
+          payments={clientRenewalPayments.filter((p) => p.client_id === paymentHistoryClient.id)}
+          anchor={popoverAnchor}
+          onClose={() => setPaymentHistoryClientId(null)}
+          onUpdate={onUpdateRenewalPayment}
+          onDelete={onDeleteRenewalPayment}
         />
       )}
 
@@ -790,31 +841,31 @@ const EmployeeTargetRow: React.FC<{
 // owner's 2026-11-19 request: record it right in place, not in a form in the middle of the
 // screen. The backdrop stays transparent so the rest of the table is still visible and clicking
 // outside the panel closes it.
+// Centered modal, NOT anchored to the triggering button — the old anchor-near-click-position
+// version clipped off-screen on short/low browser windows (the popover's own height was never
+// accounted for, only a fixed -120px fudge), forcing the AM to zoom out just to reach the submit
+// button. anchor is kept as a prop only so call sites don't all need touching, but it's unused for
+// placement now: every popover opens centered, capped to the viewport, with its OWN scrollbar —
+// the outer flex wrapper never scrolls, so the header/title stays pinned and only the body/fields
+// scroll underneath it.
 const AnchoredPopover: React.FC<{
   anchor: { x: number; y: number };
   width?: number;
   title: string;
   onClose: () => void;
   children: React.ReactNode;
-}> = ({ anchor, width = 340, title, onClose, children }) => {
-  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
-  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 768;
-  const effectiveWidth = Math.min(width, viewportWidth - 32);
-  const left = Math.max(16, Math.min(anchor.x, viewportWidth - effectiveWidth - 16));
-  const top = Math.max(16, Math.min(anchor.y, viewportHeight - 120));
-
+}> = ({ width = 340, title, onClose, children }) => {
   return (
-    <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
+    <div className="fixed inset-0 z-40 flex items-center justify-center p-4" onClick={onClose}>
       <div
-        className="fixed z-50 rounded-2xl border border-stone-700/50 bg-stone-900 shadow-2xl p-4 space-y-3 max-h-[75vh] overflow-y-auto"
-        style={{ left, top, width: effectiveWidth }}
+        className="rounded-2xl border border-stone-700/50 bg-stone-900 shadow-2xl flex flex-col max-h-[90vh] w-full"
+        style={{ maxWidth: width }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-sm font-bold text-stone-200">{title}</h3>
-        {children}
+        <h3 className="text-sm font-bold text-stone-200 px-4 pt-4 pb-2 shrink-0">{title}</h3>
+        <div className="px-4 pb-4 space-y-3 overflow-y-auto">{children}</div>
       </div>
-    </>
+    </div>
   );
 };
 
@@ -827,27 +878,307 @@ const RenewalHistoryPopover: React.FC<{
   events: ClientRenewalEventRecord[];
   anchor: { x: number; y: number };
   onClose: () => void;
-}> = ({ client, events, anchor, onClose }) => (
-  <AnchoredPopover anchor={anchor} width={320} title={`Renewal History — ${client.name}`} onClose={onClose}>
-    {events.length === 0 ? (
-      <p className="text-xs text-stone-500">No renewals confirmed yet for this client.</p>
-    ) : (
-      <div className="space-y-1.5">
-        {events.map((event) => (
-          <div
-            key={event.id}
-            className="flex items-center justify-between gap-3 text-xs bg-black/20 rounded-lg px-2.5 py-1.5"
-          >
-            <span className="text-stone-300 font-semibold">Renewal #{event.renewal_sequence}</span>
-            <span className="text-stone-400 font-mono">
-              Target {event.completed_target_date} · Confirmed {event.actual_renewal_date}
-            </span>
-          </div>
-        ))}
-      </div>
-    )}
-  </AnchoredPopover>
-);
+  onUpdate: (eventId: string, patch: { completed_target_date: string; actual_renewal_date: string }) => Promise<void>;
+  onDelete: (eventId: string) => Promise<void>;
+}> = ({ client, events, anchor, onClose, onUpdate, onDelete }) => {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [targetInput, setTargetInput] = useState('');
+  const [confirmedInput, setConfirmedInput] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  return (
+    <AnchoredPopover anchor={anchor} width={380} title={`Renewal History — ${client.name}`} onClose={onClose}>
+      {events.length === 0 ? (
+        <p className="text-xs text-stone-500">No renewals confirmed yet for this client.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {events.map((event) =>
+            editingId === event.id ? (
+              <div key={event.id} className="bg-black/30 rounded-lg px-2.5 py-2 space-y-2 text-xs">
+                <span className="text-stone-300 font-semibold block">Renewal #{event.renewal_sequence}</span>
+                <label className="block text-stone-400">
+                  Target date
+                  <input
+                    type="date"
+                    value={targetInput}
+                    onChange={(e) => setTargetInput(e.target.value)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  />
+                </label>
+                <label className="block text-stone-400">
+                  Confirmed date
+                  <input
+                    type="date"
+                    value={confirmedInput}
+                    onChange={(e) => setConfirmedInput(e.target.value)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  />
+                </label>
+                <div className="flex items-center justify-end gap-2">
+                  <button onClick={() => setEditingId(null)} className="px-2.5 py-1 rounded-lg text-stone-300 bg-stone-800/60">
+                    Cancel
+                  </button>
+                  <button
+                    disabled={busyId === event.id}
+                    onClick={async () => {
+                      if (!targetInput || !confirmedInput) {
+                        setError('Both dates are required.');
+                        return;
+                      }
+                      setError('');
+                      setBusyId(event.id);
+                      try {
+                        await onUpdate(event.id, { completed_target_date: targetInput, actual_renewal_date: confirmedInput });
+                        setEditingId(null);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not save this renewal record.');
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                key={event.id}
+                className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-1.5"
+              >
+                <div>
+                  <span className="text-stone-300 font-semibold block">Renewal #{event.renewal_sequence}</span>
+                  <span className="text-stone-400 font-mono">
+                    Target {event.completed_target_date} · Confirmed {event.actual_renewal_date}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => {
+                      setEditingId(event.id);
+                      setTargetInput(event.completed_target_date);
+                      setConfirmedInput(event.actual_renewal_date);
+                      setError('');
+                    }}
+                    className="px-2 py-1 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    disabled={busyId === event.id}
+                    title="Delete this renewal record"
+                    onClick={async () => {
+                      if (!window.confirm(`Delete Renewal #${event.renewal_sequence} for "${client.name}"? This cannot be undone.`)) return;
+                      setBusyId(event.id);
+                      setError('');
+                      try {
+                        await onDelete(event.id);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not delete this renewal record.');
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )
+          )}
+        </div>
+      )}
+      {error && <p className="text-xs text-rose-400">{error}</p>}
+    </AnchoredPopover>
+  );
+};
+
+// Edits the ledger fields only — never the uploaded screenshot/contract, client_id, recorded_by
+// or created_at (see update_client_renewal_payment in 20270213000000_am_renewal_crud.sql, which
+// whitelists exactly these four columns). Deleting a payment removes its Storage files first
+// (same order as the existing contract-delete flow), then the metadata row — if the Storage
+// removal fails, the row is deliberately left in place rather than deleting a row whose files
+// are now orphaned.
+const PaymentHistoryPopover: React.FC<{
+  client: ClientRecord;
+  payments: ClientRenewalPaymentRecord[];
+  anchor: { x: number; y: number };
+  onClose: () => void;
+  onUpdate: (
+    paymentId: string,
+    patch: {
+      renewalValue: number;
+      amountPaid: number;
+      paymentChannel: RenewalPaymentChannel;
+      renewalDurationMonths: 1 | 3 | 6 | 12;
+    }
+  ) => Promise<void>;
+  onDelete: (paymentId: string) => Promise<void>;
+}> = ({ client, payments, anchor, onClose, onUpdate, onDelete }) => {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [valueInput, setValueInput] = useState('');
+  const [paidInput, setPaidInput] = useState('');
+  const [channelInput, setChannelInput] = useState<RenewalPaymentChannel>('kesra');
+  const [durationInput, setDurationInput] = useState<1 | 3 | 6 | 12>(1);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  const sorted = payments.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+  return (
+    <AnchoredPopover anchor={anchor} width={380} title={`Payment History — ${client.name}`} onClose={onClose}>
+      {sorted.length === 0 ? (
+        <p className="text-xs text-stone-500">No payments logged yet for this client.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {sorted.map((payment) =>
+            editingId === payment.id ? (
+              <div key={payment.id} className="bg-black/30 rounded-lg px-2.5 py-2 space-y-2 text-xs">
+                <span className="text-stone-300 font-semibold block">Renewal #{payment.renewal_sequence} · {payment.payment_date}</span>
+                <label className="block text-stone-400">
+                  Renewal value
+                  <input
+                    type="number"
+                    value={valueInput}
+                    onChange={(e) => setValueInput(e.target.value)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  />
+                </label>
+                <label className="block text-stone-400">
+                  Amount paid
+                  <input
+                    type="number"
+                    value={paidInput}
+                    onChange={(e) => setPaidInput(e.target.value)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  />
+                </label>
+                <label className="block text-stone-400">
+                  Paid to
+                  <select
+                    value={channelInput}
+                    onChange={(e) => setChannelInput(e.target.value as RenewalPaymentChannel)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  >
+                    {(Object.keys(PAYMENT_CHANNEL_LABELS) as RenewalPaymentChannel[]).map((c) => (
+                      <option key={c} value={c}>
+                        {PAYMENT_CHANNEL_LABELS[c]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-stone-400">
+                  Renewal duration
+                  <select
+                    value={durationInput}
+                    onChange={(e) => setDurationInput(Number(e.target.value) as 1 | 3 | 6 | 12)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  >
+                    {DURATION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="flex items-center justify-end gap-2">
+                  <button onClick={() => setEditingId(null)} className="px-2.5 py-1 rounded-lg text-stone-300 bg-stone-800/60">
+                    Cancel
+                  </button>
+                  <button
+                    disabled={busyId === payment.id}
+                    onClick={async () => {
+                      const valueNum = Number(valueInput);
+                      const paidNum = Number(paidInput);
+                      if (!valueInput || Number.isNaN(valueNum) || valueNum <= 0) {
+                        setError('Renewal value must be a positive amount.');
+                        return;
+                      }
+                      if (!paidInput || Number.isNaN(paidNum) || paidNum <= 0) {
+                        setError('Amount paid must be a positive amount.');
+                        return;
+                      }
+                      setError('');
+                      setBusyId(payment.id);
+                      try {
+                        await onUpdate(payment.id, {
+                          renewalValue: valueNum,
+                          amountPaid: paidNum,
+                          paymentChannel: channelInput,
+                          renewalDurationMonths: durationInput,
+                        });
+                        setEditingId(null);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not save this payment record.');
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                key={payment.id}
+                className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-1.5"
+              >
+                <div>
+                  <span className="text-stone-300 font-semibold block">
+                    Renewal #{payment.renewal_sequence} · {payment.payment_date}
+                  </span>
+                  <span className="text-stone-400 font-mono">
+                    {payment.amount_paid.toLocaleString()} / {payment.renewal_value.toLocaleString()} ·{' '}
+                    {PAYMENT_CHANNEL_LABELS[payment.payment_channel]}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => {
+                      setEditingId(payment.id);
+                      setValueInput(String(payment.renewal_value));
+                      setPaidInput(String(payment.amount_paid));
+                      setChannelInput(payment.payment_channel);
+                      setDurationInput(payment.renewal_duration_months);
+                      setError('');
+                    }}
+                    className="px-2 py-1 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    disabled={busyId === payment.id}
+                    onClick={async () => {
+                      if (!window.confirm(`Delete this payment (${payment.amount_paid.toLocaleString()}) for "${client.name}"? This also removes its uploaded files. This cannot be undone.`)) return;
+                      setBusyId(payment.id);
+                      setError('');
+                      try {
+                        await onDelete(payment.id);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not delete this payment.');
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )
+          )}
+        </div>
+      )}
+      {error && <p className="text-xs text-rose-400">{error}</p>}
+    </AnchoredPopover>
+  );
+};
 
 const RecordPaymentPopover: React.FC<{
   client: ClientRecord;
