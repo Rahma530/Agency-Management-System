@@ -1080,6 +1080,11 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
   // newTaskTypeOther only applies when the selected row's is_other flag is set.
   const [newTaskType, setNewTaskType] = useState<string>('');
   const [newTaskTypeOther, setNewTaskTypeOther] = useState('');
+  // "Create directly in Edit" — starts a brand-new task with status 'edit' instead of the usual
+  // 'todo'. Unaffected by the 2026-11-17 reversal of the drag-an-existing-task-into-Edit
+  // duplication behavior (see handleMoveStatus) — this is a separate, still-current path that was
+  // never about duplicating anything.
+  const [newCreateAsEdit, setNewCreateAsEdit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   // Create-modal failure banner — rendered inline at the top of the modal itself, since the
@@ -1992,13 +1997,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
         taskTypeOther: newSelectedTaskType?.is_other ? newTaskTypeOther.trim() || null : null,
         attachments: newAttachments,
         platformIds: newPlatformIds,
-        // Owner's 2026-12-02 instruction: a brand-new task always starts in To Do — there is no
-        // "create directly in Edit" option any more (removed; see this spot's own history). The
-        // only way a task ever reaches Edit status is the existing, separate, audited
-        // move-to-Edit action on an EXISTING task (handleMoveStatus -> onCreateEditSubtask),
-        // which the owner deliberately keeps for herself/whoever she grants it to, after the
-        // task already exists — never at creation time.
-        status: undefined,
+        status: newCreateAsEdit ? 'edit' : undefined,
       };
 
       let submission = currentInput;
@@ -2052,6 +2051,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       setNewBatchId(crypto.randomUUID());
       setNewTaskType('');
       setNewTaskTypeOther('');
+      setNewCreateAsEdit(false);
       setNotification({
         text: addSubtaskParent
           ? 'Subtask created successfully.'
@@ -2085,6 +2085,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     setNewEstimatedHours(recovery.input.estimatedHours ?? 0);
     setNewTaskType(recovery.input.taskType || '');
     setNewTaskTypeOther(recovery.input.taskTypeOther || '');
+    setNewCreateAsEdit(recovery.input.status === 'edit');
     setAddSubtaskParent(recovery.input.parentTaskId
       ? tasks.find((task) => task.id === recovery.input.parentTaskId) || null
       : null);
@@ -4585,11 +4586,21 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 />
               </div>
 
-              {/* "Create directly in Edit" checkbox removed, owner's 2026-12-02 instruction: a
-                  brand-new task must always start in To Do, never Edit, so creators can't bypass
-                  that default by title/habit. Moving a task to Edit afterward still works exactly
-                  as before, unchanged, via the existing move-to-Edit action on an existing task
-                  (handleMoveStatus -> onCreateEditSubtask). */}
+              <div>
+                <label className="flex items-center gap-2 text-xs font-semibold text-stone-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!!activeRecovery}
+                    checked={newCreateAsEdit}
+                    onChange={(e) => setNewCreateAsEdit(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-[var(--indigo-ink)]"
+                  />
+                  <span>Create directly in Edit</span>
+                </label>
+                <p className="text-[10px] text-stone-500 mt-1">
+                  Starts this task in the Edit column instead of To Do.
+                </p>
+              </div>
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-stone-300">Attachments:</label>

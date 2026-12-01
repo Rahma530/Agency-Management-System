@@ -165,16 +165,11 @@ import {
   readTaskCreateRecovery,
   updateTaskCreateRecovery,
 } from './lib/taskCreateRecovery';
-// INITIAL_USERS is a permanent empty array now (owner's 2026-12-01 instruction, after a
-// 2026-11-30 incident where its old fake/demo employee roster leaked into the live Employee
-// filter) — kept only so `users` below still has a typed initial value before the real Supabase
-// fetch resolves; it can never again supply fake rows. usersLoadedFromSupabase (see its own
-// comments throughout this file) still distinguishes "not fetched yet" from "fetched and
-// genuinely empty" for the write paths that must not act on a not-yet-loaded roster. The other
-// INITIAL_* seed exports used to double as live state defaults for
-// briefs/capacity_logs/daily_logs/extra_notes/campaigns/assignments; that was removed (now [] —
-// see each state hook's own comment below) so a failed/slow fetch can no longer leave fake sample
-// rows on screen looking like real data.
+// Only INITIAL_USERS is still used (as a deliberate, guarded fallback — see usersLoadedFromSupabase
+// throughout this file). The other INITIAL_* seed exports used to double as live state defaults for
+// briefs/capacity_logs/daily_logs/extra_notes/campaigns/assignments; that was removed (now [] — see
+// each state hook's own comment below) so a failed/slow fetch can no longer leave fake sample rows
+// on screen looking like real data.
 import { INITIAL_USERS } from './data/initialData';
 import {
   getRoleInfo,
