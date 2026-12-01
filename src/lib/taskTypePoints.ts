@@ -62,3 +62,41 @@ export function taskTypeScopeMatchesRole(scopeValue: string, assigneeRole: strin
     CREATIVE_DESIGN_TASK_TYPE_POOL.includes(assigneeRole)
   );
 }
+
+// Whether Task Type should be mandatory for a task filed under `team` — owner's 2026-12-01
+// follow-up brief: no longer hardcoded to Creative & Design, generalized to any team that
+// actually has a path to a task_type, so adding task_types for a new team/role (from the Task
+// Type manager UI — no code change) makes it mandatory there automatically going forward.
+//
+// Required when EITHER:
+//   1. an active task_types row is scoped directly to this team (scope_type='team'), OR
+//   2. an active task_types row is scoped to a role (scope_type='role') that someone is actually
+//      staffed as on this team right now (pool-aware via taskTypeScopeMatchesRole above).
+// Deliberately keyed off who is CURRENTLY staffed on the team (not this one task's own
+// assignee selection) so an as-yet-unassigned task still gets the rule — matching the DB-level
+// backstop (tasks_task_type_required_guard, 20270217000000_task_type_required_dynamic.sql),
+// which checks the same thing from public.users since a task's assignee may not be resolved yet
+// at insert time. Keep both in sync if the pool (CREATIVE_DESIGN_TASK_TYPE_POOL above) changes.
+export function isTaskTypeRequiredForTeam(
+  team: string,
+  taskTypes: Pick<TaskTypeRecord, 'is_active' | 'scope_type' | 'scope_value'>[],
+  allUsers: { team?: string | null; role: string }[]
+): boolean {
+  const hasTeamScopedType = taskTypes.some(
+    (t) => t.is_active && t.scope_type === 'team' && t.scope_value === team
+  );
+  if (hasTeamScopedType) return true;
+
+  const rolesOnTeam = new Set(
+    allUsers.filter((u) => u.team === team).map((u) => u.role)
+  );
+  if (rolesOnTeam.size === 0) return false;
+
+  return taskTypes.some((t) => {
+    if (!t.is_active || t.scope_type !== 'role') return false;
+    for (const role of rolesOnTeam) {
+      if (taskTypeScopeMatchesRole(t.scope_value, role)) return true;
+    }
+    return false;
+  });
+}

@@ -68,7 +68,7 @@ import {
   type DragEndEvent,
 } from '@dnd-kit/core';
 import { CAPACITY_UNKNOWN_INDICATOR, resolveCapacityLimit } from '../lib/capacity';
-import { CREATIVE_DESIGN_TEAM, taskTypeScopeMatchesRole } from '../lib/taskTypePoints';
+import { taskTypeScopeMatchesRole, isTaskTypeRequiredForTeam } from '../lib/taskTypePoints';
 import { isActiveEmployee, canHardDeleteTasks } from '../lib/permissions';
 import { compareByClientStatus, isExternalClient, isInhouseClient, isWoundDownClient } from '../lib/clientStatus';
 import {
@@ -1957,17 +1957,21 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       setCreateError('Title, at least one client, description, and due date are required to create a task.');
       return;
     }
-    // Task Type is mandatory for Creative Team tasks (owner's brief, 2026-12-01) — the points
-    // system (src/lib/taskTypePoints.ts) only has meaning once every Creative task carries a
-    // type, so this is enforced here, not just left optional like every other team's Task Type.
-    // Scoped to this one team (not every team system-wide): most other teams/roles have zero
-    // task_types rows configured at all (SEO and programming_agent are the only other scopes
-    // that do, and neither is part of this feature) — making it mandatory everywhere would have
-    // silently blocked task creation for every team that was never given any type to pick.
-    const creativeTeamSelected = (addSubtaskParent ? addSubtaskParent.team : newTeam) === CREATIVE_DESIGN_TEAM;
-    if (creativeTeamSelected) {
+    // Task Type is mandatory whenever Task Types are actually configured for this task's team
+    // (owner's 2026-12-02 follow-up brief) — driven entirely by live task_types + staffing data
+    // (isTaskTypeRequiredForTeam, see its own comment in taskTypePoints.ts), not hardcoded to
+    // Creative & Design and not dependent on this one task's own assignee selection (so an
+    // as-yet-unassigned task on a team that already needs a type still gets the rule). Adding
+    // task_types rows for ANY other team/role from the Task Type manager UI (head_of_technical/
+    // executive only) makes Task Type mandatory for that team automatically, with no further
+    // code change. A team with zero task_types rows reachable from it is unaffected — no
+    // behavior change for any team that was never given a type to pick. Also enforced at the DB
+    // level (tasks_task_type_required_guard trigger) as a backstop.
+    const taskTypeTeam = addSubtaskParent ? addSubtaskParent.team : newTeam;
+    const taskTypeRequired = isTaskTypeRequiredForTeam(taskTypeTeam, taskTypes, taskDirectoryUsers);
+    if (taskTypeRequired) {
       if (!newSelectedTaskType) {
-        setCreateError('Task Type is required for Creative & Design tasks.');
+        setCreateError('Task Type is required for this team.');
         return;
       }
       if (newSelectedTaskType.is_other && !newTaskTypeOther.trim()) {
@@ -2235,12 +2239,13 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       setEditError('Title, description, and due date are all required — none can be cleared.');
       return;
     }
-    // Same Creative-Team-only mandatory Task Type rule as handleCreateSubmit above — see that
-    // comment. Re-checked on every edit (not just at creation) since an edit can change the
-    // team or clear a previously-set type.
-    if (editTeam === CREATIVE_DESIGN_TEAM) {
+    // Same data-driven mandatory Task Type rule as handleCreateSubmit above — see that comment.
+    // Re-checked on every edit (not just at creation) since an edit can change the team or clear
+    // a previously-set type.
+    const editTaskTypeRequired = isTaskTypeRequiredForTeam(editTeam, taskTypes, taskDirectoryUsers);
+    if (editTaskTypeRequired) {
       if (!editSelectedTaskType) {
-        setEditError('Task Type is required for Creative & Design tasks.');
+        setEditError('Task Type is required for this team.');
         return;
       }
       if (editSelectedTaskType.is_other && !editTaskTypeOther.trim()) {
