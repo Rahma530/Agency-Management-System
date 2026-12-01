@@ -7,7 +7,6 @@
 // task's points from the live task_types data passed in; it holds no point VALUES of its own.
 import { TaskTypeRecord } from '../types/database';
 import { getRoleInfo } from '../data/roles';
-import { teamsShareDepartment } from '../data/customRoles';
 
 // Points for a task's task_type (a task_types.id, or null/undefined for an untagged/legacy
 // task), looked up from the live `taskTypes` list (the same list every screen already has
@@ -33,32 +32,35 @@ export function buildTaskTypePointsMap(taskTypes: Pick<TaskTypeRecord, 'id' | 'p
   return new Map(taskTypes.map((t) => [t.id, t.points]));
 }
 
-// Owner correction, 2026-12-02: the previous version of this file hardcoded a flat list of role
-// literals (graphic_designer/ui_designer/ui_ux_designer) as "the Creative design pool" — the
-// owner flagged this as wrong on two counts: (1) ui_ux_designer is not a real, live role (the
-// actual custom role is 'ui_designer' — confirmed against production back in
-// 20261119000000_capacity_snapshot_v2.sql), so including it was unjustified duplication; and (2)
-// the real grouping isn't a specific trio of role literals at all — it's the whole Creative
-// department (public.departments 'creative_design', is_shared_resource=true), which already
-// spans graphic_designer (team 'Creative & Design'), ui_designer (custom role, same team), AND
-// video_editor (team 'Video Production') per department_member_teams
-// (20261101400000_custom_roles_departments_foundation.sql's own seed data). So "does this
-// task_types row apply to this role" is now resolved by TEAM membership in that same department
-// (teamsShareDepartment, src/data/customRoles.ts — itself table-driven from
-// department_member_teams), not by a hardcoded role array. A future role in either team
-// automatically shares the same task_types with zero code change; a role in a different
-// department never does, with zero code needed to exclude it either.
+// Owner correction, 2026-12-02 (round 1): the previous version of this file hardcoded a flat
+// list of role literals (graphic_designer/ui_designer/ui_ux_designer) as "the Creative design
+// pool" — wrong because ui_ux_designer is not a real, live role (the actual custom role is
+// 'ui_designer' — confirmed against production back in 20261119000000_capacity_snapshot_v2.sql),
+// so including it was unjustified duplication.
+//
+// Owner correction, round 2: a first fix widened this to "the whole Creative DEPARTMENT" (which
+// would have also pulled in video_editor, via department_member_teams pairing 'Creative & Design'
+// with 'Video Production') — too broad. The owner clarified: today's Post/Story/Logo/Identity/
+// Banners/product-photos task types are for Graphic Designer's own work specifically and must
+// NOT show for Video Editor; department membership is an organizational grouping, not a rule that
+// Task Types auto-share across every team in it.
+//
+// The actual, correct rule needs no department logic at all: ui_designer already sits on the
+// exact SAME team as graphic_designer ('Creative & Design', confirmed on its custom_roles row),
+// so plain TEAM equality already makes them match — nothing extra required. video_editor's team
+// is the different 'Video Production', so it naturally does NOT match, exactly as wanted. Two
+// roles sharing task_types going forward just means: put them on the same team value.
 //
 // Whether a task_types row scoped to `scopeValue` (scope_type='role') should be offered to/used
-// for an assignee whose role is `assigneeRole`. Exact match always works (pre-existing behavior,
-// unchanged). Otherwise, resolves each role's team via getRoleInfo() (works for both built-in and
-// custom roles) and checks whether those two teams belong to the same department.
+// for an assignee whose role is `assigneeRole`. Exact role match always works (pre-existing
+// behavior, unchanged); otherwise resolves each role's team via getRoleInfo() (works for both
+// built-in and custom roles) and requires the SAME team — not department-wide.
 export function taskTypeScopeMatchesRole(scopeValue: string, assigneeRole: string): boolean {
   if (scopeValue === assigneeRole) return true;
   const scopeTeam = getRoleInfo(scopeValue).team;
   const assigneeTeam = getRoleInfo(assigneeRole).team;
   if (!scopeTeam || !assigneeTeam) return false;
-  return teamsShareDepartment(scopeTeam, assigneeTeam);
+  return scopeTeam === assigneeTeam;
 }
 
 // Whether Task Type should be mandatory for a task filed under `team` — owner's 2026-12-01
@@ -69,12 +71,12 @@ export function taskTypeScopeMatchesRole(scopeValue: string, assigneeRole: strin
 // Required when EITHER:
 //   1. an active task_types row is scoped directly to this team (scope_type='team'), OR
 //   2. an active task_types row is scoped to a role (scope_type='role') that someone is actually
-//      staffed as on this team right now (department-aware via taskTypeScopeMatchesRole above).
+//      staffed as on this team right now (same-team match via taskTypeScopeMatchesRole above).
 // Deliberately keyed off who is CURRENTLY staffed on the team (not this one task's own
 // assignee selection) so an as-yet-unassigned task still gets the rule — matching the DB-level
 // backstop (tasks_task_type_required_guard, 20270217000000_task_type_required_dynamic.sql),
-// which checks the same thing from public.users + public.department_member_teams since a task's
-// assignee may not be resolved yet at insert time.
+// which checks the same thing from public.users since a task's assignee may not be resolved yet
+// at insert time.
 export function isTaskTypeRequiredForTeam(
   team: string,
   taskTypes: Pick<TaskTypeRecord, 'is_active' | 'scope_type' | 'scope_value'>[],

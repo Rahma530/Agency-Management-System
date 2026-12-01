@@ -14,29 +14,28 @@
 -- Required when EITHER:
 --   1. an active task_types row is scoped directly to this task's team (scope_type='team'), OR
 --   2. an active task_types row is scoped to a role (scope_type='role') that someone is actually
---      staffed as, right now, on this team OR on any other team that shares the same DEPARTMENT
---      (public.department_member_teams) — e.g. 'Creative & Design' and 'Video Production' both
---      belong to the 'creative_design' department (is_shared_resource=true, seeded in
---      20261101400000_custom_roles_departments_foundation.sql), so graphic_designer (Creative &
---      Design), ui_designer (same team, custom role), and video_editor (Video Production) all
---      count as one group for this check. Owner correction, 2026-12-02: an earlier draft of this
---      migration hardcoded a flat role list (graphic_designer/ui_designer/ui_ux_designer) here —
---      wrong on two counts: ui_ux_designer isn't a real/live role (the actual custom role is
---      'ui_designer' — confirmed back in 20261119000000_capacity_snapshot_v2.sql), and the real
---      grouping is the department, not an arbitrary trio of role literals. Resolving it via
---      department_member_teams instead means this condition needs NO hardcoded role list at all —
---      a brand new team added to an existing department (or a brand new shared department) is
---      picked up automatically, with no code or SQL change.
--- Condition 2 is checked against who is CURRENTLY STAFFED on the team/department (public.users),
--- not the specific task's own assignee — tasks.assigned_to is frequently still null at the
--- moment a task row is first inserted (create_task_copy() always inserts it null, then calls
+--      staffed as, right now, on this SAME team (public.users.team = new.team exactly).
+-- Owner correction history on condition 2, both before this migration was ever run: round 1 had
+-- a hardcoded role list (graphic_designer/ui_designer/ui_ux_designer) — wrong because
+-- ui_ux_designer isn't a real/live role (the real custom role is 'ui_designer' — confirmed back
+-- in 20261119000000_capacity_snapshot_v2.sql). Round 2 widened this to "the whole Creative
+-- department" via department_member_teams (which would also have pulled in video_editor, since
+-- 'Creative & Design' and 'Video Production' share the 'creative_design' department) — too
+-- broad: the owner clarified that today's Post/Story/Logo/Identity/Banners/product-photos task
+-- types are for Graphic Designer's own work and must NOT show for Video Editor. No department
+-- logic is actually needed: ui_designer already sits on the exact same team as graphic_designer
+-- ('Creative & Design'), so plain team equality already covers it, and video_editor's different
+-- team ('Video Production') is naturally excluded — exactly as wanted, with no hardcoded role
+-- list and no department join.
+-- Condition 2 is checked against who is CURRENTLY STAFFED on the team (public.users), not the
+-- specific task's own assignee — tasks.assigned_to is frequently still null at the moment a task
+-- row is first inserted (create_task_copy() always inserts it null, then calls
 -- set_task_assignees() afterwards — see 20261105000000_task_assignees_rpcs.sql's own comment), so
 -- a trigger that only looked at NEW.assigned_to would miss an unassigned-at-creation task
--- entirely. Keying off team/department staffing instead means the rule applies uniformly
--- regardless of whether/when an assignee is attached, and mirrors the frontend's own check
--- (isTaskTypeRequiredForTeam + taskTypeScopeMatchesRole, src/lib/taskTypePoints.ts, also
--- department-driven via src/data/customRoles.ts's teamsShareDepartment()) exactly, so a task the
--- UI accepted as valid is never rejected here, and vice versa.
+-- entirely. Keying off team staffing instead means the rule applies uniformly regardless of
+-- whether/when an assignee is attached, and mirrors the frontend's own check
+-- (isTaskTypeRequiredForTeam + taskTypeScopeMatchesRole, src/lib/taskTypePoints.ts) exactly, so a
+-- task the UI accepted as valid is never rejected here, and vice versa.
 --
 -- The trigger only fires on INSERT or on an UPDATE that touches task_type/team (`of task_type,
 -- team`) — exactly like the role-validation trigger's `of role` — so it never re-validates a row
@@ -74,23 +73,16 @@ begin
   end if;
 
   -- 2) Role-scope: is there an active task_types row scoped to a role that someone is actually
-  --    staffed as, right now, on this team or any other team in the same department? (see header
-  --    comment — department_member_teams-driven, no hardcoded role list)
+  --    staffed as, right now, on this SAME team? (see header comment — plain team equality, no
+  --    department join, no hardcoded role list)
   if exists (
     select 1
     from public.task_types tt
     where tt.is_active
       and tt.scope_type = 'role'
       and exists (
-        select 1
-        from public.users u
-        where u.role = tt.scope_value
-          and u.team in (
-            select dmt2.team_value
-            from public.department_member_teams dmt1
-            join public.department_member_teams dmt2 on dmt2.department_id = dmt1.department_id
-            where dmt1.team_value = new.team
-          )
+        select 1 from public.users u
+        where u.role = tt.scope_value and u.team = new.team
       )
   ) then
     raise exception 'Task Type is required for the % team.', new.team;
