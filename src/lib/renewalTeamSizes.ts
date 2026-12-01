@@ -10,10 +10,16 @@
 //   + سيو (seo):                       5
 //   + سوشيال ميديا (social_media):     4
 //   + إنشاء (creation):                2
-// 'interface' (واجهة), 'branding' (الهوية البصرية) and 'graphic_design' (always-on baseline —
-// see getClientServices's own note) were NOT given a figure in the owner's 2026-12-01 brief, so
-// they add nothing here (same as omitting them from the sum) rather than guessing a number —
-// flagged back to her; confirm if any of the three should add headcount too.
+//   + واجهة (interface):               2
+// 'interface' wasn't named in the 2026-12-01 brief itself, but the owner confirmed (same day,
+// follow-up) to reuse the number implied by the superseded table's own two "شاملة" buckets —
+// شاملة+واجهة (16) minus شاملة alone (14) — i.e. +2, same role interface always played before.
+// 'graphic_design' stays at +0: it's injected as an always-on baseline for every client
+// regardless of selection (see getClientServices's own note), so it was never one of the table's
+// countable services either, in both the old and new formula.
+// 'branding' (الهوية البصرية) is still genuinely unconfirmed: unlike interface, the superseded
+// table never gave it a number in any bucket (no combination involving it was ever defined), so
+// there is no "number already said before" to reuse for it. Still +0 until she gives one.
 //
 // Unlike the superseded table, this never returns null: a brand-new client with no services at
 // all is still exactly 4 (the base), not "—".
@@ -26,6 +32,7 @@ const SERVICE_HEADCOUNT: Partial<Record<ServiceType, number>> = {
   seo: 5,
   social_media: 4,
   creation: 2,
+  interface: 2,
 };
 
 const BASE_HEADCOUNT = 4;
