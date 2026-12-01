@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Plus, Settings2, Save, X, EyeOff, Eye } from 'lucide-react';
 import { TaskTypeRecord, UserRole } from '../types/database';
 import { AGENCY_ROLES } from '../data/roles';
+import { getTaskTypePoints } from '../lib/taskTypePoints';
 
 interface TaskTypeInlineManagerProps {
   // Full task_types state from the parent (App.tsx), including inactive rows — this component
@@ -291,6 +292,11 @@ export const TaskTypeInlineManager: React.FC<TaskTypeInlineManagerProps> = ({
                     {row.label}
                     {row.is_other && <span className="ml-1 text-amber-400">(Other)</span>}
                     {!row.is_active && <span className="ml-1 text-stone-500">Inactive</span>}
+                    {/* Read-only — fixed Creative points mapping (taskTypePoints.ts), never
+                        editable here. See TaskTypeManager.tsx's identical note. */}
+                    {getTaskTypePoints(row.id) > 0 && (
+                      <span className="ml-1 font-bold text-purple-300">{getTaskTypePoints(row.id)} pts</span>
+                    )}
                   </span>
                   <div className="flex items-center gap-1 shrink-0">
                     <button

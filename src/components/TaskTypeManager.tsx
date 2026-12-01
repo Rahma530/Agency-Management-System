@@ -3,6 +3,7 @@ import { X, Plus, Save, ArrowUp, ArrowDown, EyeOff, Eye } from 'lucide-react';
 import { TaskTypeRecord } from '../types/database';
 import { getOperationalTeams, OperationalTeam } from '../lib/departmentStaffing';
 import { AGENCY_ROLES } from '../data/roles';
+import { getTaskTypePoints } from '../lib/taskTypePoints';
 import { UserRole } from '../types/database';
 
 interface TaskTypeManagerProps {
@@ -210,6 +211,17 @@ export const TaskTypeManager: React.FC<TaskTypeManagerProps> = ({ taskTypes, onC
                               {row.label}
                               {row.is_other && <span className="ml-1.5 text-[10px] text-amber-400">(Other)</span>}
                               {!row.is_active && <span className="ml-1.5 text-[10px] text-stone-500">Inactive</span>}
+                              {/* Read-only — the Creative points mapping (owner's brief,
+                                  2026-12-01) is fixed in code (src/lib/taskTypePoints.ts), never
+                                  editable from here or anywhere else; shown for admin visibility
+                                  only. 0 pts (incl. "Other") is a real, intentional value, not
+                                  missing data — see that file's own comment on the two unmapped
+                                  Creative types. */}
+                              {getTaskTypePoints(row.id) > 0 && (
+                                <span className="ml-1.5 text-[10px] font-bold text-purple-300">
+                                  {getTaskTypePoints(row.id)} pts
+                                </span>
+                              )}
                             </p>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">

@@ -1,8 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { X, Gauge, TrendingUp, Building2, CheckSquare, Sparkles, Calendar } from 'lucide-react';
+import { X, Gauge, TrendingUp, Building2, CheckSquare, Sparkles, Calendar, Star } from 'lucide-react';
 import { UserRecord, ClientRecord, TaskRecord, TaskAssigneeRecord, AssignmentRecord, CapacityLogRecord } from '../types/database';
 import { getRoleInfo } from '../data/roles';
 import { getUserCapacityData, isCreativeCapacityRole } from '../lib/capacity';
+import { resolveTaskAssigneeIds } from '../lib/taskLifecycle';
+import { toCairoDateStr } from '../lib/employeeWork';
+import { getTaskTypePoints } from '../lib/taskTypePoints';
+import { resolveComparisonPeriods, ComparisonGranularity } from '../lib/reportingEngine';
 
 interface EmployeePerformancePageProps {
   employee: UserRecord;
@@ -156,7 +160,15 @@ export const EmployeePerformancePage: React.FC<EmployeePerformancePageProps> = (
     [employee, clients, tasks, taskAssignees, assignments]
   );
 
-  const employeeTasks = useMemo(() => tasks.filter((t) => t.assigned_to === employee.id), [tasks, employee.id]);
+  // Real task_assignees membership (resolveTaskAssigneeIds), not just the legacy single
+  // assigned_to column — the same multi-assignee visibility bug fixed in PR #386
+  // (EmployeeProfileModal.tsx) was still present here: a co-assignee added after the first was
+  // silently invisible on their own My Performance page. Found and fixed while wiring the
+  // Creative points system below, since both now read from the same employeeTasks list.
+  const employeeTasks = useMemo(
+    () => tasks.filter((t) => resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(employee.id)),
+    [tasks, taskAssignees, employee.id]
+  );
   const tasksByStatus = useMemo(() => {
     const counts: Record<string, number> = { todo: 0, in_progress: 0, completed: 0, blocked: 0, edit: 0 };
     employeeTasks.forEach((t) => {
@@ -164,6 +176,38 @@ export const EmployeePerformancePage: React.FC<EmployeePerformancePageProps> = (
     });
     return counts;
   }, [employeeTasks]);
+
+  // Creative points system (owner's brief, 2026-12-01) — per-task points and a period total,
+  // reusing MyWorkHub.tsx's own existing period-filter pattern (clientMetricsPeriod +
+  // resolveComparisonPeriods) rather than inventing a new one. 'month' default to match that
+  // existing control's own default. Filtered by delivered_at (set once, the first time a task
+  // reaches 'completed' — see TaskRecord's own comment), which is exactly "performance in this
+  // period" for a Creative role: what they actually delivered, not what they're still holding.
+  // This page is only ever opened on `employee = currentUser` (MyWorkHub.tsx) — always a
+  // self-view, so "employees only see their own data" holds structurally, not by a filter here.
+  // (isCreative is already declared above, shared with the Current Snapshot section.)
+  const [performancePeriod, setPerformancePeriod] = useState<'month' | 'quarter' | 'all_time'>('month');
+  const performanceRange = useMemo(() => {
+    if (performancePeriod === 'all_time') return null;
+    const granularity: ComparisonGranularity = performancePeriod === 'month' ? 'monthly' : 'quarterly';
+    return resolveComparisonPeriods(granularity).current.range;
+  }, [performancePeriod]);
+  const pointsTasksInPeriod = useMemo(() => {
+    if (!isCreative) return [];
+    return employeeTasks
+      .filter((t) => {
+        if (!t.delivered_at) return false;
+        if (!performanceRange) return true;
+        const deliveredDate = toCairoDateStr(t.delivered_at);
+        return deliveredDate >= performanceRange.start && deliveredDate <= performanceRange.end;
+      })
+      .map((t) => ({ task: t, points: getTaskTypePoints(t.task_type) }))
+      .sort((a, b) => (b.task.delivered_at || '').localeCompare(a.task.delivered_at || ''));
+  }, [isCreative, employeeTasks, performanceRange]);
+  const totalPointsInPeriod = useMemo(
+    () => pointsTasksInPeriod.reduce((sum, row) => sum + row.points, 0),
+    [pointsTasksInPeriod]
+  );
 
   const capacityHistory = useMemo(
     () =>
@@ -267,6 +311,57 @@ export const EmployeePerformancePage: React.FC<EmployeePerformancePageProps> = (
             </div>
           )}
         </div>
+
+        {/* POINTS SUMMARY — Creative roles only (owner's brief, 2026-12-01). Per-task points plus
+            an accumulated total for the selected period, reusing the existing performance-period
+            filter pattern (see pointsTasksInPeriod's own comment above). */}
+        {isCreative && (
+          <div className="p-4 rounded-2xl border" style={{ background: 'var(--gradient-card)', borderColor: 'var(--border-soft)' }}>
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <Star className="w-4 h-4 text-purple-400" />
+                <h3 className="text-sm font-bold text-white">Points Summary</h3>
+              </div>
+              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-stone-900/80 border border-stone-800">
+                {(['month', 'quarter', 'all_time'] as const).map((opt) => (
+                  <button
+                    key={opt}
+                    onClick={() => setPerformancePeriod(opt)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-all ${
+                      performancePeriod === opt ? 'bg-purple-600/40 text-white' : 'text-stone-500 hover:text-white'
+                    }`}
+                  >
+                    {opt === 'month' ? 'This Month' : opt === 'quarter' ? 'This Quarter' : 'All Time'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-stone-900/60 border border-stone-800 mb-3 text-center">
+              <p className="text-[10px] text-stone-400 font-semibold">Total Points Delivered</p>
+              <p className="text-2xl font-bold text-white mt-0.5">{totalPointsInPeriod}</p>
+              <p className="text-[9px] text-stone-500 mt-0.5">{pointsTasksInPeriod.length} task(s) delivered in this period</p>
+            </div>
+
+            {pointsTasksInPeriod.length > 0 ? (
+              <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
+                {pointsTasksInPeriod.map(({ task, points }) => (
+                  <div
+                    key={task.id}
+                    className="flex items-center justify-between gap-2 p-1.5 rounded-lg bg-stone-900/60 border border-stone-800/80 text-[11px]"
+                  >
+                    <span className="text-stone-300 truncate" title={task.title}>{task.title}</span>
+                    <span className="shrink-0 px-1.5 py-0.5 rounded-md font-bold text-purple-300 bg-purple-900/30">
+                      {points} pt{points === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-stone-500 italic">No delivered tasks in this period yet.</p>
+            )}
+          </div>
+        )}
 
         {/* CAPACITY TREND */}
         <div className="p-4 rounded-2xl border" style={{ background: 'var(--gradient-card)', borderColor: 'var(--border-soft)' }}>

@@ -1,5 +1,6 @@
 import { TaskRecord, TaskPriority, TaskStatus, TaskAssigneeRecord, TaskEventRecord } from '../types/database';
 import { isTaskDone, resolveTaskAssigneeIds } from './taskLifecycle';
+import { getTaskTypePoints } from './taskTypePoints';
 
 // Shared by DailyOperationsModule.tsx and MyWorkHub.tsx so both compute
 // "overdue"/"due today"/priority order identically instead of drifting.
@@ -52,6 +53,26 @@ export const countDeliveredToday = (
       resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(userId)
   ).length;
 
+// Points equivalent of countDeliveredToday above (Creative points system, owner's brief,
+// 2026-12-01) — same exact filter, summing each task's points (taskTypePoints.ts, from its
+// CURRENT task_type) instead of counting it as 1. Shared by capacity.ts's getUserCapacityData
+// (which calls countDeliveredToday, not the by-actor version above) and anything else that
+// measures "today" by delivered_at rather than by task_events.
+export const sumDeliveredTodayPoints = (
+  userId: string,
+  tasks: TaskRecord[],
+  taskAssignees: Pick<TaskAssigneeRecord, 'task_id' | 'user_id'>[],
+  todayStr: string
+): number =>
+  tasks
+    .filter(
+      (t) =>
+        !!t.delivered_at &&
+        toCairoDateStr(t.delivered_at) === todayStr &&
+        resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(userId)
+    )
+    .reduce((sum, t) => sum + getTaskTypePoints(t.task_type), 0);
+
 // Delivered today, by ACTOR (the Delivered-today card's current rule). countDeliveredToday above
 // counts the FIRST delivery only (tasks.delivered_at is set once), so a task that was delivered
 // before, sent back for revision and delivered again today never counts today. This version reads
@@ -88,6 +109,37 @@ export const countDeliveredTodayByActor = (
     if (doneByUser) counted.add(event.task_id);
   }
   return counted.size;
+};
+
+// Points equivalent of countDeliveredTodayByActor above, for the Creative points system (owner's
+// brief, 2026-12-01) — same exact event scan, same actor/dedup/timezone rules, just summing each
+// delivered task's points (src/lib/taskTypePoints.ts, derived from task_type) instead of counting
+// it as 1. `tasks` is only needed here (not in the count-only version) to look up each delivered
+// task_id's current task_type — always the CURRENT value, so a later task-type edit on an
+// already-delivered task is reflected the next time this is computed, never a stale snapshot.
+export const sumDeliveredTodayPointsByActor = (
+  userId: string,
+  events: DeliveryEventRow[],
+  taskAssignees: Pick<TaskAssigneeRecord, 'task_id' | 'user_id'>[],
+  tasks: Pick<TaskRecord, 'id' | 'task_type'>[],
+  todayStr: string
+): number => {
+  const counted = new Set<string>();
+  for (const event of events) {
+    if (!event.new_value || !DELIVERED_STATUSES.has(event.new_value)) continue;
+    if (event.old_value && DELIVERED_STATUSES.has(event.old_value)) continue;
+    if (toCairoDateStr(event.created_at) !== todayStr) continue;
+    const doneByUser = event.actor_id
+      ? event.actor_id === userId
+      : taskAssignees.some((a) => a.task_id === event.task_id && a.user_id === userId);
+    if (doneByUser) counted.add(event.task_id);
+  }
+  const tasksById = new Map(tasks.map((t) => [t.id, t]));
+  let total = 0;
+  for (const taskId of counted) {
+    total += getTaskTypePoints(tasksById.get(taskId)?.task_type);
+  }
+  return total;
 };
 
 export const isTaskOverdue = (task: TaskRecord, todayStr: string): boolean => {

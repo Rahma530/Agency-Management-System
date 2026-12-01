@@ -68,6 +68,7 @@ import {
   type DragEndEvent,
 } from '@dnd-kit/core';
 import { CAPACITY_UNKNOWN_INDICATOR, resolveCapacityLimit } from '../lib/capacity';
+import { CREATIVE_DESIGN_TEAM, taskTypeScopeMatchesRole } from '../lib/taskTypePoints';
 import { isActiveEmployee, canHardDeleteTasks } from '../lib/permissions';
 import { compareByClientStatus, isExternalClient, isInhouseClient, isWoundDownClient } from '../lib/clientStatus';
 import {
@@ -1313,7 +1314,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
         (t) =>
           t.is_active &&
           ((t.scope_type === 'team' && t.scope_value === newTeam) ||
-            (t.scope_type === 'role' && newAssigneeRoles.includes(t.scope_value as UserRecord['role'])))
+            (t.scope_type === 'role' && newAssigneeRoles.some((r) => taskTypeScopeMatchesRole(t.scope_value, r))))
       ),
     [taskTypes, newTeam, newAssigneeRoles.join('|')]
   );
@@ -1416,7 +1417,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       (t) =>
         t.is_active &&
         ((t.scope_type === 'team' && t.scope_value === editTeam) ||
-          (t.scope_type === 'role' && editAssigneeRoles.includes(t.scope_value as UserRecord['role'])))
+          (t.scope_type === 'role' && editAssigneeRoles.some((r) => taskTypeScopeMatchesRole(t.scope_value, r))))
     );
     if (editTaskType && !active.some((t) => t.id === editTaskType)) {
       const current = taskTypes.find((t) => t.id === editTaskType);
@@ -1956,6 +1957,24 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       setCreateError('Title, at least one client, description, and due date are required to create a task.');
       return;
     }
+    // Task Type is mandatory for Creative Team tasks (owner's brief, 2026-12-01) — the points
+    // system (src/lib/taskTypePoints.ts) only has meaning once every Creative task carries a
+    // type, so this is enforced here, not just left optional like every other team's Task Type.
+    // Scoped to this one team (not every team system-wide): most other teams/roles have zero
+    // task_types rows configured at all (SEO and programming_agent are the only other scopes
+    // that do, and neither is part of this feature) — making it mandatory everywhere would have
+    // silently blocked task creation for every team that was never given any type to pick.
+    const creativeTeamSelected = (addSubtaskParent ? addSubtaskParent.team : newTeam) === CREATIVE_DESIGN_TEAM;
+    if (creativeTeamSelected) {
+      if (!newSelectedTaskType) {
+        setCreateError('Task Type is required for Creative & Design tasks.');
+        return;
+      }
+      if (newSelectedTaskType.is_other && !newTaskTypeOther.trim()) {
+        setCreateError('Please specify the task type for the "Other" option.');
+        return;
+      }
+    }
 
     setIsSubmitting(true);
     try {
@@ -2215,6 +2234,19 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     if (!editTitle.trim() || !editDescription.trim() || !editDueDate) {
       setEditError('Title, description, and due date are all required — none can be cleared.');
       return;
+    }
+    // Same Creative-Team-only mandatory Task Type rule as handleCreateSubmit above — see that
+    // comment. Re-checked on every edit (not just at creation) since an edit can change the
+    // team or clear a previously-set type.
+    if (editTeam === CREATIVE_DESIGN_TEAM) {
+      if (!editSelectedTaskType) {
+        setEditError('Task Type is required for Creative & Design tasks.');
+        return;
+      }
+      if (editSelectedTaskType.is_other && !editTaskTypeOther.trim()) {
+        setEditError('Please specify the task type for the "Other" option.');
+        return;
+      }
     }
 
     setIsUpdating(true);
