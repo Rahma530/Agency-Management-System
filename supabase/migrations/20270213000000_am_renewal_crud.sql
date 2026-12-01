@@ -211,11 +211,18 @@ $$;
 revoke all on function public.update_client_renewal_payment(text, numeric, numeric, text, integer) from public, anon;
 grant execute on function public.update_client_renewal_payment(text, numeric, numeric, text, integer) to authenticated;
 
+-- app_user_role()/app_user_id() wrapped in `(select ...)` so Postgres hoists them into a single
+-- InitPlan per statement instead of re-running the users-table lookup for every candidate row --
+-- same technique already proven for tasks_select_rls/tasks_update_rls/tasks_insert_rls in
+-- 20270206000000_rls_initplan_caching_tasks.sql (see its header for the full rationale/citation).
+-- Not applying this here from the start would mean shipping a known-inefficient policy only to
+-- immediately need a follow-up migration to patch it -- so it's done now, before this file is
+-- ever run.
 create policy "client_renewal_payments_delete_rls" on public.client_renewal_payments
 for delete to authenticated
 using (
-  public.app_user_role() in ('executive', 'head_of_technical', 'am_team_lead')
-  or (public.app_user_role() = 'am_agent' and public.client_am_agent_is_caller(client_id))
+  (select public.app_user_role()) in ('executive', 'head_of_technical', 'am_team_lead')
+  or ((select public.app_user_role()) = 'am_agent' and public.client_am_agent_is_caller(client_id))
 );
 
 grant delete on public.client_renewal_payments to authenticated;
@@ -225,7 +232,7 @@ for delete to authenticated
 using (
   bucket_id = 'client-renewal-payments'
   and (
-    public.app_user_role() in ('executive', 'head_of_technical', 'am_team_lead')
+    (select public.app_user_role()) in ('executive', 'head_of_technical', 'am_team_lead')
     or public.client_am_agent_is_caller((storage.foldername(name))[1])
   )
 );

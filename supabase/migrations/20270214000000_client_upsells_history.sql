@@ -65,11 +65,13 @@ create index idx_client_upsells_recorded_by on public.client_upsells (recorded_b
 alter table public.client_upsells enable row level security;
 
 -- Same role set as client_renewal_payments (collections/account data, not Sales' own record).
+-- app_user_role() wrapped in `(select ...)` for InitPlan caching -- same reasoning as the
+-- delete policy added alongside this one in 20270213000000_am_renewal_crud.sql.
 create policy "client_upsells_select_rls" on public.client_upsells
 for select to authenticated
 using (
-  public.app_user_role() in ('executive', 'head_of_technical', 'am_team_lead')
-  or (public.app_user_role() = 'am_agent' and public.client_am_agent_is_caller(client_id))
+  (select public.app_user_role()) in ('executive', 'head_of_technical', 'am_team_lead')
+  or ((select public.app_user_role()) = 'am_agent' and public.client_am_agent_is_caller(client_id))
 );
 
 grant select on public.client_upsells to authenticated;
