@@ -945,7 +945,20 @@ export default function App() {
     && verifiedImpersonatorId === authenticatedUser.id && canImpersonateEmployees(authenticatedUser.role);
   const canAccessTestIdentityLauncher = TEST_IDENTITY_SERVICE_ENABLED && !testHandoff && !impersonationHandoff && !!authenticatedUser
     && verifiedTestIdentityLauncherId === authenticatedUser.id && authenticatedUser.role === 'ai_engineer';
-  const currentUser: UserRecord = authenticatedUser || (users && users.length > 0 ? users[0] : INITIAL_USERS[0]);
+  // Crash fix (2026-12-01 production incident): INITIAL_USERS is now a permanently empty array
+  // (see its own comment at the top of this file), so INITIAL_USERS[0] here used to silently
+  // evaluate to `undefined` on every single render where nobody is logged in yet AND `users`
+  // hasn't loaded from Supabase yet (i.e. the very first paint of every fresh page load, before
+  // the !authenticatedUser -> <EmployeeLogin/> return further down this function even runs).
+  // currentUser.role is read unconditionally a few lines below (canRegisterClients), so that
+  // `undefined` blew up the whole render with no error boundary to catch it -- the entire app
+  // showed a permanently blank page, before ever reaching a single Supabase call or the login
+  // screen. This placeholder is never actually shown to anyone: it only exists so pre-login reads
+  // of currentUser.role/.id don't throw; the real EmployeeLogin screen renders a few lines later
+  // regardless of this value, and every other read of `currentUser` after that point is already
+  // guarded by `authenticatedUser` being set.
+  const PRE_LOGIN_PLACEHOLDER_USER: UserRecord = { id: '', name: '', role: 'sales', auth_id: null };
+  const currentUser: UserRecord = authenticatedUser || (users && users.length > 0 ? users[0] : PRE_LOGIN_PLACEHOLDER_USER);
   const isRealTestSession = !!testHandoff && !!authenticatedUser
     && verifiedTestAuthId === testHandoff.authId && authenticatedUser.auth_id === testHandoff.authId
     && authenticatedUser.id === testHandoff.employeeId;
