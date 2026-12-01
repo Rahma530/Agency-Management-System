@@ -772,6 +772,29 @@ export interface ClientRenewalPaymentRecord {
   created_at: string;
 }
 
+// client_upsells — one row per Upsell event recorded through the AM Renewal screen's "Register
+// Event → Upsell" flow or ClientDashboard's quick Upsell control (see
+// 20270214000000_client_upsells_history.sql). Until this table existed, an Upsell was just a
+// direct patch onto clients.services/other_services/renewal_value with no history kept anywhere
+// (2026-11-18 owner decision) — record_client_upsell now writes this row in the same transaction
+// as that patch, so services_added/other_services_added always reflect exactly what the patch
+// actually added (computed server-side as the diff against the client's prior services), never
+// re-derived or guessed on the frontend. Editing a row only corrects its own stored numbers/note
+// for record-keeping — it deliberately never re-touches the live clients row (the same reasoning
+// already applied to editing/deleting a client_renewal_payments row).
+export interface ClientUpsellRecord {
+  id: string;
+  client_id: string;
+  recorded_by: string;
+  upsell_date: string;
+  services_added: ServiceType[];
+  other_services_added: string[];
+  previous_renewal_value: number | null;
+  new_renewal_value: number | null;
+  note: string | null;
+  created_at: string;
+}
+
 // renewal_employee_targets — one row per employee per month, set by that employee's manager or
 // team lead (never by the employee themselves). "Achieved" is never stored: the Renewals page
 // derives it by summing client_renewal_payments.amount_paid for that employee/month. See

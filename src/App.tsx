@@ -120,6 +120,7 @@ import {
   MeetingRecord,
   ClientContractRecord,
   ClientRenewalPaymentRecord,
+  ClientUpsellRecord,
   RenewalEmployeeTargetRecord,
   RenewalPaymentChannel,
   BriefAttachmentRecord,
@@ -733,6 +734,7 @@ export default function App() {
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [clientContracts, setClientContracts] = useState<ClientContractRecord[]>([]);
   const [clientRenewalPayments, setClientRenewalPayments] = useState<ClientRenewalPaymentRecord[]>([]);
+  const [clientUpsells, setClientUpsells] = useState<ClientUpsellRecord[]>([]);
   const [renewalEmployeeTargets, setRenewalEmployeeTargets] = useState<RenewalEmployeeTargetRecord[]>([]);
   const [briefAttachments, setBriefAttachments] = useState<BriefAttachmentRecord[]>([]);
   const [dailyLogAttachments, setDailyLogAttachments] = useState<DailyLogAttachmentRecord[]>([]);
@@ -4203,6 +4205,15 @@ export default function App() {
             .select('*');
           if (!renewalTargetErr && renewalTargetData) {
             setRenewalEmployeeTargets(renewalTargetData as RenewalEmployeeTargetRecord[]);
+          }
+        }),
+        // client_upsells (2026-12-01) — history of Upsell events, written by record_client_upsell
+        // in the same transaction as the clients patch it causes. RLS scopes this the same way as
+        // client_renewal_payments.
+        runTask('client upsells', async () => {
+          const { data: upsellData, error: upsellErr } = await supabase.from('client_upsells').select('*');
+          if (!upsellErr && upsellData) {
+            setClientUpsells(upsellData as ClientUpsellRecord[]);
           }
         }),
         // brief_attachments — RLS already scopes this to whatever briefs the caller can see
@@ -7910,16 +7921,123 @@ export default function App() {
     showNotification('Payment record deleted.');
   };
 
-  // AM Renewal page's "Upsell" event (2026-11-19): adds a service to a client's package AND
-  // optionally bumps renewal_value — both through update_client_details (see
-  // 20270115100000_update_client_details_add_renewal_value.sql), the same generic patch path
-  // EditClientModal/ClientDashboard's own Upsell control already use. Not a payment, so it never
+  // AM Renewal page's "Upsell" event: adds a service to a client's package AND optionally bumps
+  // renewal_value. Until 2026-12-01 this went straight through update_client_details with no
+  // history kept anywhere (same generic patch path EditClientModal/ClientDashboard's own Upsell
+  // control used, and still use for ClientDashboard's quick-add). Now goes through
+  // record_client_upsell (20270214000000_client_upsells_history.sql) instead, which does the
+  // exact same clients patch AND writes a client_upsells row in the same transaction — the
+  // services/other_services actually added are computed server-side as the diff against the
+  // client's prior arrays, never trusted from this patch. Still not a payment, so it never
   // touches client_renewal_payments.
   const handleRecordRenewalUpsell = async (
     clientId: string,
     patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }
   ) => {
-    await handleUpdateClientDetails(clientId, patch);
+    if (!supabaseActive) {
+      showNotification('Recording an upsell requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const previousClient = clients.find((c) => c.id === clientId);
+
+    const { data: newUpsellId, error } = await supabase.rpc('record_client_upsell', {
+      p_client_id: clientId,
+      p_services: patch.services,
+      p_other_services: patch.other_services,
+      p_new_renewal_value: patch.renewal_value ?? null,
+    });
+    if (error) {
+      console.error('record_client_upsell error:', error);
+      throw error;
+    }
+
+    const servicesAdded = previousClient
+      ? patch.services.filter((s) => !(previousClient.services || []).includes(s))
+      : patch.services;
+    const otherServicesAdded = previousClient
+      ? patch.other_services.filter((s) => !(previousClient.other_services || []).includes(s))
+      : patch.other_services;
+
+    setClients((prev) =>
+      prev.map((c) =>
+        c.id === clientId
+          ? {
+              ...c,
+              services: patch.services,
+              other_services: patch.other_services,
+              renewal_value: patch.renewal_value ?? c.renewal_value,
+            }
+          : c
+      )
+    );
+    setClientUpsells((prev) => [
+      ...prev,
+      {
+        id: (newUpsellId as string) || `upsell-${Date.now().toString().slice(-6)}`,
+        client_id: clientId,
+        recorded_by: currentUser.id,
+        upsell_date: new Date().toISOString().slice(0, 10),
+        services_added: servicesAdded,
+        other_services_added: otherServicesAdded,
+        previous_renewal_value: previousClient?.renewal_value ?? null,
+        new_renewal_value: patch.renewal_value ?? previousClient?.renewal_value ?? null,
+        note: null,
+        created_at: new Date().toISOString(),
+      },
+    ]);
+    showNotification('Upsell recorded.');
+  };
+
+  // Edit an upsell record's own stored numbers/note only — never re-touches the live client row
+  // (same boundary as editing a client_renewal_payments row: the service, once added, is just
+  // part of the client's package from then on; this is record-keeping, not an undo).
+  const handleUpdateClientUpsell = async (
+    upsellId: string,
+    patch: { newRenewalValue: number | null; note: string }
+  ) => {
+    if (!supabaseActive) {
+      showNotification('Editing an upsell record requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.rpc('update_client_upsell', {
+      p_upsell_id: upsellId,
+      p_new_renewal_value: patch.newRenewalValue,
+      p_note: patch.note || null,
+    });
+    if (error) {
+      console.error('update_client_upsell error:', error);
+      throw error;
+    }
+
+    setClientUpsells((prev) =>
+      prev.map((u) =>
+        u.id === upsellId
+          ? { ...u, new_renewal_value: patch.newRenewalValue, note: patch.note.trim() || null }
+          : u
+      )
+    );
+    showNotification('Upsell record updated.');
+  };
+
+  // Delete an upsell record — removes only the historical row, never the client's live services/
+  // renewal_value (removing the service itself from the client's package is a separate, explicit
+  // action, not an automatic side effect of deleting the record that originally logged it).
+  const handleDeleteClientUpsell = async (upsellId: string) => {
+    if (!supabaseActive) {
+      showNotification('Deleting an upsell record requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.rpc('delete_client_upsell', { p_upsell_id: upsellId });
+    if (error) {
+      console.error('delete_client_upsell error:', error);
+      throw error;
+    }
+
+    setClientUpsells((prev) => prev.filter((u) => u.id !== upsellId));
+    showNotification('Upsell record deleted.');
   };
 
   // Client Renewals page, employee panel: only a manager/team lead may call this (enforced
@@ -9688,6 +9806,7 @@ export default function App() {
                   clients={clients}
                   clientRenewalPayments={clientRenewalPayments}
                   clientRenewalEventsByClientId={clientRenewalEventsByClientId}
+                  clientUpsells={clientUpsells}
                   renewalEmployeeTargets={renewalEmployeeTargets}
                   users={users}
                   currentUser={currentUser}
@@ -9699,6 +9818,8 @@ export default function App() {
                   onDeleteRenewalEvent={handleDeleteClientRenewalEvent}
                   onUpdateRenewalPayment={handleUpdateClientRenewalPayment}
                   onDeleteRenewalPayment={handleDeleteClientRenewalPayment}
+                  onUpdateUpsell={handleUpdateClientUpsell}
+                  onDeleteUpsell={handleDeleteClientUpsell}
                   onOpenNewClientEvent={
                     canRegisterClients
                       ? () => {

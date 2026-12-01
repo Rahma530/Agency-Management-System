@@ -35,6 +35,7 @@ import {
   ClientRecord,
   ClientRenewalEventRecord,
   ClientRenewalPaymentRecord,
+  ClientUpsellRecord,
   RenewalEmployeeTargetRecord,
   RenewalPaymentChannel,
   ServiceType,
@@ -90,10 +91,9 @@ interface ClientRenewalsPageProps {
     patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }
   ) => Promise<void>;
   onOpenNewClientEvent?: () => void;
-  // Edit/delete for the two row types this page itself creates. Renewal events can only be
-  // deleted as "undo the latest one" (see 20270213000000_am_renewal_crud.sql) — the RPC itself
-  // enforces that and rejects anything else, this is just so the UI can grey out Delete on every
-  // row except the latest.
+  // Edit/delete for every row type this page itself creates — Renewal, Payment, and Upsell alike
+  // (2026-12-01: delete behaves as a normal feature on every row, not a latest-only special case
+  // for Renewal events).
   onUpdateRenewalEvent: (eventId: string, patch: { completed_target_date: string; actual_renewal_date: string }) => Promise<void>;
   onDeleteRenewalEvent: (eventId: string) => Promise<void>;
   onUpdateRenewalPayment: (
@@ -106,6 +106,10 @@ interface ClientRenewalsPageProps {
     }
   ) => Promise<void>;
   onDeleteRenewalPayment: (paymentId: string) => Promise<void>;
+  // client_upsells (2026-12-01) — history of Upsell events; see 20270214000000_client_upsells_history.sql.
+  clientUpsells: ClientUpsellRecord[];
+  onUpdateUpsell: (upsellId: string, patch: { newRenewalValue: number | null; note: string }) => Promise<void>;
+  onDeleteUpsell: (upsellId: string) => Promise<void>;
 }
 
 const currentMonthKey = () => new Date().toISOString().slice(0, 7); // "2026-11"
@@ -139,6 +143,9 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   onDeleteRenewalEvent,
   onUpdateRenewalPayment,
   onDeleteRenewalPayment,
+  clientUpsells,
+  onUpdateUpsell,
+  onDeleteUpsell,
 }) => {
   const isManagement = currentUser.role === 'executive' || currentUser.role === 'head_of_technical';
   const isTeamLead = currentUser.role === 'am_team_lead';
@@ -159,6 +166,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
   const [historyClientId, setHistoryClientId] = useState<string | null>(null);
   const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
+  const [upsellHistoryClientId, setUpsellHistoryClientId] = useState<string | null>(null);
   // Anchor point for the Record Payment / Upsell popovers — set to the triggering button's
   // position so the popover opens right where the AM clicked, in place of a centered modal
   // (owner's 2026-11-19 request: "no need for a form in the middle of the screen, let me record
@@ -330,6 +338,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const upsellClient = upsellClientId ? clients.find((c) => c.id === upsellClientId) : null;
   const historyClient = historyClientId ? clients.find((c) => c.id === historyClientId) : null;
   const paymentHistoryClient = paymentHistoryClientId ? clients.find((c) => c.id === paymentHistoryClientId) : null;
+  const upsellHistoryClient = upsellHistoryClientId ? clients.find((c) => c.id === upsellHistoryClientId) : null;
 
   // Default anchor for popovers triggered from the search-first flows (Renewal/Upsell Events),
   // which have no specific row to anchor to — placed just under the top bar, roughly centered.
@@ -512,6 +521,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <th className="p-3.5">Renewal History</th>
                 <th className="p-3.5">Duration</th>
                 <th className="p-3.5">Renewal Value</th>
+                <th className="p-3.5">Upsells</th>
                 <th className="p-3.5">Paid</th>
                 <th className="p-3.5">Remaining</th>
                 <th className="p-3.5">Team Size</th>
@@ -567,6 +577,27 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-stone-300 text-xs">{formatDuration(effectiveDurationMonths(client))}</td>
                     <td className="p-3.5 text-stone-200 font-mono">
                       {renewalValue != null ? renewalValue.toLocaleString() : '—'}
+                    </td>
+                    <td className="p-3.5 text-stone-300 text-xs">
+                      {(() => {
+                        const count = clientUpsells.filter((u) => u.client_id === client.id).length;
+                        if (count === 0) {
+                          return <span className="text-stone-500">—</span>;
+                        }
+                        return (
+                          <button
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                              setUpsellHistoryClientId(client.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-stone-800/50 hover:bg-stone-700/60 border border-stone-700/40 transition-colors"
+                            title="View, edit or delete this client's logged upsells"
+                          >
+                            <span className="font-mono">{count}</span>
+                          </button>
+                        );
+                      })()}
                     </td>
                     <td className="p-3.5 text-emerald-400 font-mono">
                       {clientRenewalPayments.some((p) => p.client_id === client.id) ? (
@@ -720,6 +751,17 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           onClose={() => setPaymentHistoryClientId(null)}
           onUpdate={onUpdateRenewalPayment}
           onDelete={onDeleteRenewalPayment}
+        />
+      )}
+
+      {upsellHistoryClient && (
+        <UpsellHistoryPopover
+          client={upsellHistoryClient}
+          upsells={clientUpsells.filter((u) => u.client_id === upsellHistoryClient.id)}
+          anchor={popoverAnchor}
+          onClose={() => setUpsellHistoryClientId(null)}
+          onUpdate={onUpdateUpsell}
+          onDelete={onDeleteUpsell}
         />
       )}
 
@@ -977,6 +1019,149 @@ const RenewalHistoryPopover: React.FC<{
                         await onDelete(event.id);
                       } catch (err) {
                         setError(err instanceof Error ? err.message : 'Could not delete this renewal record.');
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )
+          )}
+        </div>
+      )}
+      {error && <p className="text-xs text-rose-400">{error}</p>}
+    </AnchoredPopover>
+  );
+};
+
+// Edit only touches an upsell record's own stored new_renewal_value/note — services_added/
+// other_services_added are never editable here (they're a computed diff of what actually
+// happened to the client row at the time, not a free-text field — see record_client_upsell in
+// 20270214000000_client_upsells_history.sql). Delete removes only this historical row; it never
+// re-touches the client's live services/renewal_value (the service, once added, stays part of
+// the client's package — undoing that is a separate, explicit action).
+const UpsellHistoryPopover: React.FC<{
+  client: ClientRecord;
+  upsells: ClientUpsellRecord[];
+  anchor: { x: number; y: number };
+  onClose: () => void;
+  onUpdate: (upsellId: string, patch: { newRenewalValue: number | null; note: string }) => Promise<void>;
+  onDelete: (upsellId: string) => Promise<void>;
+}> = ({ client, upsells, anchor, onClose, onUpdate, onDelete }) => {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [valueInput, setValueInput] = useState('');
+  const [noteInput, setNoteInput] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+
+  const sorted = upsells.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+  const describeAdditions = (u: ClientUpsellRecord) => {
+    const parts: string[] = [];
+    if (u.services_added.length > 0) {
+      parts.push(u.services_added.map((s) => SERVICE_LABELS[s] || s).join(', '));
+    }
+    if (u.other_services_added.length > 0) {
+      parts.push(u.other_services_added.join(', '));
+    }
+    return parts.length > 0 ? parts.join(' + ') : 'Renewal value change only';
+  };
+
+  return (
+    <AnchoredPopover anchor={anchor} width={380} title={`Upsell History — ${client.name}`} onClose={onClose}>
+      {sorted.length === 0 ? (
+        <p className="text-xs text-stone-500">No upsells recorded yet for this client.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {sorted.map((upsell) =>
+            editingId === upsell.id ? (
+              <div key={upsell.id} className="bg-black/30 rounded-lg px-2.5 py-2 space-y-2 text-xs">
+                <span className="text-stone-300 font-semibold block">{upsell.upsell_date} · {describeAdditions(upsell)}</span>
+                <label className="block text-stone-400">
+                  New renewal value
+                  <input
+                    type="number"
+                    value={valueInput}
+                    onChange={(e) => setValueInput(e.target.value)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  />
+                </label>
+                <label className="block text-stone-400">
+                  Note
+                  <input
+                    type="text"
+                    value={noteInput}
+                    onChange={(e) => setNoteInput(e.target.value)}
+                    className="w-full mt-1 px-2 py-1 rounded-lg bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                  />
+                </label>
+                <div className="flex items-center justify-end gap-2">
+                  <button onClick={() => setEditingId(null)} className="px-2.5 py-1 rounded-lg text-stone-300 bg-stone-800/60">
+                    Cancel
+                  </button>
+                  <button
+                    disabled={busyId === upsell.id}
+                    onClick={async () => {
+                      setError('');
+                      setBusyId(upsell.id);
+                      try {
+                        await onUpdate(upsell.id, {
+                          newRenewalValue: valueInput ? Number(valueInput) : null,
+                          note: noteInput,
+                        });
+                        setEditingId(null);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not save this upsell record.');
+                      } finally {
+                        setBusyId(null);
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div
+                key={upsell.id}
+                className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-1.5"
+              >
+                <div>
+                  <span className="text-stone-300 font-semibold block">{upsell.upsell_date} · {describeAdditions(upsell)}</span>
+                  <span className="text-stone-400 font-mono">
+                    {upsell.previous_renewal_value != null ? upsell.previous_renewal_value.toLocaleString() : '—'} →{' '}
+                    {upsell.new_renewal_value != null ? upsell.new_renewal_value.toLocaleString() : '—'}
+                    {upsell.note ? ` · ${upsell.note}` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => {
+                      setEditingId(upsell.id);
+                      setValueInput(upsell.new_renewal_value != null ? String(upsell.new_renewal_value) : '');
+                      setNoteInput(upsell.note || '');
+                      setError('');
+                    }}
+                    className="px-2 py-1 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
+                  >
+                    Edit
+                  </button>
+                  <button
+                    disabled={busyId === upsell.id}
+                    title="Delete this upsell record"
+                    onClick={async () => {
+                      if (!window.confirm(`Delete this upsell record for "${client.name}"? This only removes the log entry — the service added stays part of the client's package. This cannot be undone.`)) return;
+                      setBusyId(upsell.id);
+                      setError('');
+                      try {
+                        await onDelete(upsell.id);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Could not delete this upsell record.');
                       } finally {
                         setBusyId(null);
                       }
