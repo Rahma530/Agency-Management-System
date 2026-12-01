@@ -158,19 +158,23 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [paymentClientId, setPaymentClientId] = useState<string | null>(null);
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
   const [historyClientId, setHistoryClientId] = useState<string | null>(null);
-  // Set alongside historyClientId only when the row's own Edit button (not the Renewal History
-  // badge) opened the popover — owner's 2026-12-01 request: edit/delete the latest renewal
-  // directly from the row's ACTIONS column, without an extra click into history first. Read once
-  // by RenewalHistoryPopover's initialEditEventId prop, then irrelevant (the popover's own Edit
-  // buttons take over from there).
-  const [pendingEditEventId, setPendingEditEventId] = useState<string | null>(null);
+  const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
+  // Set alongside paymentHistoryClientId only when the row's own Edit button (not the Paid-column
+  // link) opened the popover — owner's 2026-12-01 request: fix a wrongly-recorded renewal payment
+  // (e.g. a wrong date/value) directly from the row's ACTIONS column, next to Record Payment,
+  // without an extra click into Payment History first. This targets client_renewal_payments (the
+  // row actually driving the RENEWAL VALUE/DURATION/PAID columns and the "Record Payment" form) —
+  // NOT client_renewal_events (confirm_client_renewal's own, separate "confirm a renewal" flow,
+  // which most clients never go through and which still has its own edit/delete inside the
+  // Renewal History popover, untouched by this). Read once by PaymentHistoryPopover's
+  // initialEditPaymentId prop, then irrelevant (the popover's own Edit buttons take over).
+  const [pendingEditPaymentId, setPendingEditPaymentId] = useState<string | null>(null);
   // Row-level delete (ACTIONS column) has no popover of its own to show a failure in — unlike
   // every other onDelete call in this file, which is inside a popover with its own `error` state.
   // Without this, a permission/RPC error here would be a silently-swallowed unhandled promise
   // rejection: the button would just look like it did nothing, with no way to tell why.
-  const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [rowDeleteError, setRowDeleteError] = useState<{ clientId: string; message: string } | null>(null);
-  const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
   // Anchor point for the Record Payment / Upsell popovers — set to the triggering button's
   // position so the popover opens right where the AM clicked, in place of a centered modal
   // (owner's 2026-11-19 request: "no need for a form in the middle of the screen, let me record
@@ -535,11 +539,17 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 const remaining = remainingForCycle(client);
                 const hasRemaining = remaining != null && remaining > 0;
                 const renewalValue = effectiveRenewalValue(client);
-                // Hoisted out of the Renewal History column's own closure (below) so the ACTIONS
-                // column's new row-level Edit/Delete buttons can target the same "latest renewal
-                // event" without recomputing it a second time.
                 const rowEvents = clientRenewalEventsByClientId[client.id] || [];
-                const lastRowEvent = rowEvents[rowEvents.length - 1];
+                // The ACTIONS column's row-level Edit/Delete target the latest logged PAYMENT
+                // (client_renewal_payments), not a renewal event — payments are what the Record
+                // Payment form actually writes and what RENEWAL VALUE/DURATION/PAID above read
+                // back (effectiveRenewalValue/latestDuration/paidForCycle), so this is the record
+                // an AM means when they say a renewal was "recorded with a wrong date/value".
+                const clientPayments = clientRenewalPayments.filter((p) => p.client_id === client.id);
+                const lastPayment =
+                  clientPayments.length > 0
+                    ? clientPayments.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+                    : undefined;
                 return (
                   <tr
                     key={client.id}
@@ -634,47 +644,46 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         >
                           Record Payment
                         </button>
-                        {/* Owner's 2026-12-01 request: edit/delete the latest renewal directly
-                            from the row, instead of needing to open "Renewal History" first.
-                            Only shown once a renewal event actually exists for this client —
-                            nothing to edit/delete before then (the "(not yet confirmed)" state
-                            in the Renewal History column). */}
-                        {lastRowEvent && (
+                        {/* Owner's 2026-12-01 request: edit/delete the latest logged payment
+                            directly from the row, instead of needing to open "Payment History"
+                            (via the Paid column) first. Only shown once a payment has actually
+                            been logged for this client — nothing to edit/delete before then. */}
+                        {lastPayment && (
                           <>
                             <button
-                              title={`Edit Renewal #${lastRowEvent.renewal_sequence}`}
+                              title={`Edit Renewal #${lastPayment.renewal_sequence} payment`}
                               onClick={(e) => {
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
-                                setPendingEditEventId(lastRowEvent.id);
-                                setHistoryClientId(client.id);
+                                setPendingEditPaymentId(lastPayment.id);
+                                setPaymentHistoryClientId(client.id);
                               }}
                               className="p-1.5 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60 transition-colors"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              disabled={deletingEventId === lastRowEvent.id}
-                              title={`Delete Renewal #${lastRowEvent.renewal_sequence}`}
+                              disabled={deletingPaymentId === lastPayment.id}
+                              title={`Delete Renewal #${lastPayment.renewal_sequence} payment`}
                               onClick={async () => {
                                 if (
                                   !window.confirm(
-                                    `Delete Renewal #${lastRowEvent.renewal_sequence} for "${client.name}"? This cannot be undone.`
+                                    `Delete this payment (${lastPayment.amount_paid.toLocaleString()}) for "${client.name}"? This also removes its uploaded files. This cannot be undone.`
                                   )
                                 ) {
                                   return;
                                 }
                                 setRowDeleteError(null);
-                                setDeletingEventId(lastRowEvent.id);
+                                setDeletingPaymentId(lastPayment.id);
                                 try {
-                                  await onDeleteRenewalEvent(lastRowEvent.id);
+                                  await onDeleteRenewalPayment(lastPayment.id);
                                 } catch (err) {
                                   setRowDeleteError({
                                     clientId: client.id,
-                                    message: err instanceof Error ? err.message : 'Could not delete this renewal record.',
+                                    message: err instanceof Error ? err.message : 'Could not delete this payment.',
                                   });
                                 } finally {
-                                  setDeletingEventId(null);
+                                  setDeletingPaymentId(null);
                                 }
                               }}
                               className="p-1.5 rounded-lg text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30 transition-colors"
@@ -782,11 +791,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           client={historyClient}
           events={clientRenewalEventsByClientId[historyClient.id] || []}
           anchor={popoverAnchor}
-          initialEditEventId={pendingEditEventId}
-          onClose={() => {
-            setHistoryClientId(null);
-            setPendingEditEventId(null);
-          }}
+          onClose={() => setHistoryClientId(null)}
           onUpdate={onUpdateRenewalEvent}
           onDelete={onDeleteRenewalEvent}
         />
@@ -797,7 +802,11 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           client={paymentHistoryClient}
           payments={clientRenewalPayments.filter((p) => p.client_id === paymentHistoryClient.id)}
           anchor={popoverAnchor}
-          onClose={() => setPaymentHistoryClientId(null)}
+          initialEditPaymentId={pendingEditPaymentId}
+          onClose={() => {
+            setPaymentHistoryClientId(null);
+            setPendingEditPaymentId(null);
+          }}
           onUpdate={onUpdateRenewalPayment}
           onDelete={onDeleteRenewalPayment}
         />
@@ -1115,6 +1124,10 @@ const PaymentHistoryPopover: React.FC<{
   client: ClientRecord;
   payments: ClientRenewalPaymentRecord[];
   anchor: { x: number; y: number };
+  // Set only when the Renewals table row's own Edit button (ACTIONS column) opened this popover,
+  // to pre-focus editing on that specific payment instead of landing on the plain list — owner's
+  // 2026-12-01 request: edit a wrongly-recorded payment without an extra click once this is open.
+  initialEditPaymentId?: string | null;
   onClose: () => void;
   onUpdate: (
     paymentId: string,
@@ -1126,12 +1139,13 @@ const PaymentHistoryPopover: React.FC<{
     }
   ) => Promise<void>;
   onDelete: (paymentId: string) => Promise<void>;
-}> = ({ client, payments, anchor, onClose, onUpdate, onDelete }) => {
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [valueInput, setValueInput] = useState('');
-  const [paidInput, setPaidInput] = useState('');
-  const [channelInput, setChannelInput] = useState<RenewalPaymentChannel>('kesra');
-  const [durationInput, setDurationInput] = useState<1 | 3 | 6 | 12>(1);
+}> = ({ client, payments, anchor, initialEditPaymentId, onClose, onUpdate, onDelete }) => {
+  const initialPayment = initialEditPaymentId ? payments.find((p) => p.id === initialEditPaymentId) : undefined;
+  const [editingId, setEditingId] = useState<string | null>(initialPayment ? initialPayment.id : null);
+  const [valueInput, setValueInput] = useState(initialPayment ? String(initialPayment.renewal_value) : '');
+  const [paidInput, setPaidInput] = useState(initialPayment ? String(initialPayment.amount_paid) : '');
+  const [channelInput, setChannelInput] = useState<RenewalPaymentChannel>(initialPayment?.payment_channel ?? 'kesra');
+  const [durationInput, setDurationInput] = useState<1 | 3 | 6 | 12>(initialPayment?.renewal_duration_months ?? 1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
