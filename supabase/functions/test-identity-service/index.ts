@@ -139,6 +139,23 @@ Deno.serve(async (req) => {
 
   // --- 'sweep' is the only action with no human caller — authenticated by a shared secret
   // header instead of a Bearer user token, meant to be invoked by a once-daily scheduled trigger.
+  //
+  // FIXED (2026-12-01, found via net._http_response.error_msg on a real sweep: "Timeout of 5000ms
+  // reached" with timed_out = true): this used to await closeSession() one session at a time in a
+  // plain for-loop. Each closeSession() is several sequential round-trips (an Auth admin delete, a
+  // cleanup_test_identity_session() RPC that itself walks pg_constraint across the whole schema,
+  // and a test_sessions update) — fine for one session, but with several backlogged sessions
+  // (every requester who forgot to close, accumulating day over day) the sequential total
+  // regularly exceeded the sweep cron's own 5s pg_net timeout (see
+  // 20270216000000_test_identity_sweep_timeout.sql, which also raises that timeout as a second,
+  // independent layer of defense). Worse, a caller-side timeout here does NOT necessarily stop
+  // this function from still running server-side, but it also gives no confirmation any of it
+  // finished — so a slow sweep just silently failed to report success, the backlog never shrank,
+  // and the NEXT day's sweep had even more sessions to get through, making the timeout more
+  // likely each time. Running every session's close independently in parallel (Promise.all, not
+  // one at a time) means the total wall-clock time is roughly the SLOWEST single session, not the
+  // sum of all of them — each session's own close touches only its own distinct synthetic
+  // user/client/task rows, so there is no shared state between them to race on.
   if (input.action === 'sweep') {
     if (!sweepSecret || req.headers.get('X-Sweep-Secret') !== sweepSecret) {
       return response({ error: 'Not authorized.' }, 401);
@@ -146,11 +163,9 @@ Deno.serve(async (req) => {
     const { data: expired, error: expiredError } = await admin.from('test_sessions')
       .select('id').is('closed_at', null).lt('expires_at', new Date().toISOString());
     if (expiredError) return response({ error: 'Could not look up expired sessions.' }, 500);
-    const results: Array<{ sessionId: string; ok: boolean }> = [];
-    for (const row of expired || []) {
-      const ok = await closeSession(admin, row.id);
-      results.push({ sessionId: row.id, ok });
-    }
+    const results = await Promise.all(
+      (expired || []).map(async (row) => ({ sessionId: row.id, ok: await closeSession(admin, row.id) }))
+    );
     return response({ swept: results.length, results });
   }
 
