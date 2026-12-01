@@ -270,6 +270,26 @@ export function getCombinedTeamValuesFromCache(team: string): string[] {
   return team === teamsInDept[0] ? teamsInDept : [team];
 }
 
+// Which department (if any) a team_value belongs to — the raw lookup getCombinedTeamValuesFromCache
+// above is built on, exposed directly for callers that need a SYMMETRIC "do these two teams
+// belong to the same department" check (e.g. taskTypePoints.ts's taskTypeScopeMatchesRole) rather
+// than that function's deliberately asymmetric "only the primary team expands" picker behavior.
+export function getDepartmentIdForTeam(team: string): string | null {
+  return cache.deptIdByTeamValue.get(team) ?? null;
+}
+
+// Symmetric membership check: true if teamA and teamB are the same team, or both belong to the
+// same department (department_member_teams) — regardless of which one is that department's
+// "primary" team_value. Table-driven: a department with 2+ teams (today only Creative & Design /
+// Video Production, via the creative_design department) is read live from the cache, so adding a
+// team to a shared department later needs no code change here.
+export function teamsShareDepartment(teamA: string, teamB: string): boolean {
+  if (teamA === teamB) return true;
+  const deptA = getDepartmentIdForTeam(teamA);
+  const deptB = getDepartmentIdForTeam(teamB);
+  return !!deptA && deptA === deptB;
+}
+
 // --- PR 6 (roles/departments admin UI) read accessors -----------------------------------------
 // Everything below is additive — none of it is read by getRoleInfo()/can()/the employee-
 // visibility mirrors/getOperationalTeams() above, which stay exactly as PR 4/5 left them.
