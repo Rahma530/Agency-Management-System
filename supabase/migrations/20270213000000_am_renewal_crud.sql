@@ -14,11 +14,18 @@
 -- columns stay whitelisted — file paths, client_id, recorded_by and created_at are never
 -- touchable from the edit form).
 --
--- client_renewal_events: only the MOST RECENT renewal (highest renewal_sequence) for a client can
--- be deleted. Deleting a renewal in the middle of the sequence would leave a gap that
--- clients.renewal_history_count (a running counter, not recomputed from this table) can no longer
--- stay in sync with — so deletion is restricted to "undo the last one", and
--- renewal_history_count is decremented by exactly 1 on delete to match.
+-- client_renewal_events: ANY renewal record can be deleted, not just the latest (2026-12-01
+-- rework — the owner wants delete to behave like a normal feature on every row, not a
+-- latest-only special case). Deleting one does NOT renumber the rows that are left: sequence
+-- numbers are a historical label (1st renewal, 2nd renewal, ...), and renumbering them after a
+-- mid-sequence delete would silently reassign existing client_renewal_payments rows (which carry
+-- their own renewal_sequence, see 20270113000000) to the wrong cycle. Instead,
+-- clients.renewal_history_count — which confirm_client_renewal/record_client_renewal_payment
+-- treat as "the highest renewal_sequence that exists" — is simply recomputed as
+-- max(renewal_sequence) over whatever rows remain for that client after the delete (0 if none
+-- remain). Deleting the latest renewal naturally lowers this counter by 1 as before; deleting a
+-- renewal in the middle leaves a visible gap in the sequence (an honest record that something
+-- was removed) and leaves the counter untouched, since the true latest renewal didn't change.
 --
 -- client_renewal_payments: deleting a payment only removes the ledger row (and, from the
 -- frontend, its Storage files) — it deliberately does NOT try to recompute clients.renewal_value
@@ -95,14 +102,13 @@ declare
   v_caller_role    text := public.app_user_role();
   v_client_id      text;
   v_am_agent_id    text;
-  v_sequence       integer;
-  v_max_sequence   integer;
+  v_new_max        integer;
 begin
   if auth.uid() is null or v_caller_id is null or v_caller_role is null then
     raise exception 'You must be signed in as a KMS employee to delete a renewal record.';
   end if;
 
-  select e.client_id, e.renewal_sequence into v_client_id, v_sequence
+  select e.client_id into v_client_id
   from public.client_renewal_events e
   where e.id = p_event_id
   for update;
@@ -118,18 +124,17 @@ begin
     raise exception 'You do not have permission to delete this renewal record.';
   end if;
 
-  select max(renewal_sequence) into v_max_sequence
+  delete from public.client_renewal_events where id = p_event_id;
+
+  -- Recompute, never just decrement — a mid-sequence delete must leave the counter exactly
+  -- where it was (the true latest renewal is unchanged), only a latest-row delete should lower
+  -- it, and this one query covers both without needing to know which case it was.
+  select max(renewal_sequence) into v_new_max
   from public.client_renewal_events
   where client_id = v_client_id;
 
-  if v_sequence is distinct from v_max_sequence then
-    raise exception 'Only the most recent renewal record can be deleted. Delete newer renewal records for this client first.';
-  end if;
-
-  delete from public.client_renewal_events where id = p_event_id;
-
   update public.clients
-     set renewal_history_count = greatest(0, coalesce(renewal_history_count, 1) - 1)
+     set renewal_history_count = coalesce(v_new_max, 0)
    where id = v_client_id;
 end;
 $$;

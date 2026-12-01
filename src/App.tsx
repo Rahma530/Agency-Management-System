@@ -7800,10 +7800,13 @@ export default function App() {
     showNotification('Renewal record updated.');
   };
 
-  // Delete the most recent confirmed renewal for a client — delete_client_renewal_event rejects
-  // any renewal that isn't the latest (renewal_history_count would fall out of sync otherwise) and
-  // decrements clients.renewal_history_count by 1 server-side; mirror that locally so the AM
-  // Renewal screen's sequence numbers stay correct without a refetch.
+  // Delete any confirmed renewal for a client — not just the latest (2026-12-01: delete now
+  // behaves like a normal feature on every row). delete_client_renewal_event never renumbers the
+  // rows left behind (that would silently reassign client_renewal_payments rows tied to a
+  // specific renewal_sequence to the wrong cycle); it only recomputes
+  // clients.renewal_history_count as the highest renewal_sequence still remaining. Mirror that
+  // exact recomputation locally (never a blind decrement) so it stays correct whether the deleted
+  // row was the latest one or a gap in the middle.
   const handleDeleteClientRenewalEvent = async (eventId: string) => {
     if (!supabaseActive) {
       showNotification('Deleting a renewal record requires a connected Supabase backend.', 'info');
@@ -7818,14 +7821,15 @@ export default function App() {
       throw error;
     }
 
+    const remainingForClient = event
+      ? clientRenewalEvents.filter((e) => e.client_id === event.client_id && e.id !== eventId)
+      : [];
+    const newMaxSequence = remainingForClient.reduce((max, e) => Math.max(max, e.renewal_sequence), 0);
+
     setClientRenewalEvents((prev) => prev.filter((e) => e.id !== eventId));
     if (event) {
       setClients((prev) =>
-        prev.map((c) =>
-          c.id === event.client_id
-            ? { ...c, renewal_history_count: Math.max(0, (c.renewal_history_count || 1) - 1) }
-            : c
-        )
+        prev.map((c) => (c.id === event.client_id ? { ...c, renewal_history_count: newMaxSequence } : c))
       );
     }
     showNotification('Renewal record deleted.');

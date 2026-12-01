@@ -886,10 +886,6 @@ const RenewalHistoryPopover: React.FC<{
   const [confirmedInput, setConfirmedInput] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
-  // Only the highest renewal_sequence may be deleted (the RPC enforces this too — see
-  // 20270213000000_am_renewal_crud.sql — deleting a middle entry would desync
-  // clients.renewal_history_count, which is a running counter, not recomputed from this table).
-  const maxSequence = events.reduce((max, e) => Math.max(max, e.renewal_sequence), 0);
 
   return (
     <AnchoredPopover anchor={anchor} width={380} title={`Renewal History — ${client.name}`} onClose={onClose}>
@@ -971,12 +967,8 @@ const RenewalHistoryPopover: React.FC<{
                     Edit
                   </button>
                   <button
-                    disabled={event.renewal_sequence !== maxSequence || busyId === event.id}
-                    title={
-                      event.renewal_sequence !== maxSequence
-                        ? 'Only the most recent renewal can be deleted'
-                        : 'Delete this renewal record'
-                    }
+                    disabled={busyId === event.id}
+                    title="Delete this renewal record"
                     onClick={async () => {
                       if (!window.confirm(`Delete Renewal #${event.renewal_sequence} for "${client.name}"? This cannot be undone.`)) return;
                       setBusyId(event.id);
