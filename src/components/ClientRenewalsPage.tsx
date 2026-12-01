@@ -544,7 +544,19 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       {(() => {
                         const events = clientRenewalEventsByClientId[client.id] || [];
                         if (events.length === 0) {
-                          return <span className="text-stone-500">—</span>;
+                          // Owner's 2026-12-01 request: show which renewal cycle this will be
+                          // (1st, 2nd, ...) for every client, per-row in this same column — not a
+                          // separate column, and not hidden until a renewal is actually confirmed.
+                          // cycleSequence (defined above) is the same "next sequence number" value
+                          // Register Event/Record Payment already use when confirming one, so this
+                          // projection is always exactly the number that confirming it now would
+                          // get. Not yet clickable (nothing to view/edit/delete until it exists).
+                          return (
+                            <span className="text-stone-500">
+                              Renewal #{cycleSequence(client)}{' '}
+                              <span className="text-stone-600">(not yet confirmed)</span>
+                            </span>
+                          );
                         }
                         const last = events[events.length - 1];
                         return (
@@ -589,16 +601,9 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       {remaining != null ? remaining.toLocaleString() : '—'}
                     </td>
                     <td className="p-3.5 text-stone-300">
-                      {(() => {
-                        const size = getRenewalTeamSizeSafe(client);
-                        return size != null ? (
-                          <span className="inline-flex items-center gap-1 text-xs">
-                            <UsersIcon className="w-3 h-3" /> {size}
-                          </span>
-                        ) : (
-                          '—'
-                        );
-                      })()}
+                      <span className="inline-flex items-center gap-1 text-xs">
+                        <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client)}
+                      </span>
                     </td>
                     <td className="p-3.5">
                       <button
