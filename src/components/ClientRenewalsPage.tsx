@@ -30,7 +30,7 @@
 // page needs no page-specific CSS to look right in both themes.
 
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, Clock, Search, Upload, Users as UsersIcon } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Clock, Pencil, Search, Trash2, Upload, Users as UsersIcon } from 'lucide-react';
 import {
   ClientRecord,
   ClientRenewalEventRecord,
@@ -158,6 +158,18 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [paymentClientId, setPaymentClientId] = useState<string | null>(null);
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
   const [historyClientId, setHistoryClientId] = useState<string | null>(null);
+  // Set alongside historyClientId only when the row's own Edit button (not the Renewal History
+  // badge) opened the popover — owner's 2026-12-01 request: edit/delete the latest renewal
+  // directly from the row's ACTIONS column, without an extra click into history first. Read once
+  // by RenewalHistoryPopover's initialEditEventId prop, then irrelevant (the popover's own Edit
+  // buttons take over from there).
+  const [pendingEditEventId, setPendingEditEventId] = useState<string | null>(null);
+  // Row-level delete (ACTIONS column) has no popover of its own to show a failure in — unlike
+  // every other onDelete call in this file, which is inside a popover with its own `error` state.
+  // Without this, a permission/RPC error here would be a silently-swallowed unhandled promise
+  // rejection: the button would just look like it did nothing, with no way to tell why.
+  const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
+  const [rowDeleteError, setRowDeleteError] = useState<{ clientId: string; message: string } | null>(null);
   const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
   // Anchor point for the Record Payment / Upsell popovers — set to the triggering button's
   // position so the popover opens right where the AM clicked, in place of a centered modal
@@ -523,6 +535,11 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 const remaining = remainingForCycle(client);
                 const hasRemaining = remaining != null && remaining > 0;
                 const renewalValue = effectiveRenewalValue(client);
+                // Hoisted out of the Renewal History column's own closure (below) so the ACTIONS
+                // column's new row-level Edit/Delete buttons can target the same "latest renewal
+                // event" without recomputing it a second time.
+                const rowEvents = clientRenewalEventsByClientId[client.id] || [];
+                const lastRowEvent = rowEvents[rowEvents.length - 1];
                 return (
                   <tr
                     key={client.id}
@@ -542,7 +559,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{client.renewal_date || '—'}</td>
                     <td className="p-3.5 text-stone-300 text-xs">
                       {(() => {
-                        const events = clientRenewalEventsByClientId[client.id] || [];
+                        const events = rowEvents;
                         if (events.length === 0) {
                           // Owner's 2026-12-01 request: show which renewal cycle this will be
                           // (1st, 2nd, ...) for every client, per-row in this same column — not a
@@ -606,16 +623,70 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       </span>
                     </td>
                     <td className="p-3.5">
-                      <button
-                        onClick={(e) => {
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
-                          setPaymentClientId(client.id);
-                        }}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-purple-600 hover:bg-purple-500 transition-colors whitespace-nowrap"
-                      >
-                        Record Payment
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                            setPaymentClientId(client.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-purple-600 hover:bg-purple-500 transition-colors whitespace-nowrap"
+                        >
+                          Record Payment
+                        </button>
+                        {/* Owner's 2026-12-01 request: edit/delete the latest renewal directly
+                            from the row, instead of needing to open "Renewal History" first.
+                            Only shown once a renewal event actually exists for this client —
+                            nothing to edit/delete before then (the "(not yet confirmed)" state
+                            in the Renewal History column). */}
+                        {lastRowEvent && (
+                          <>
+                            <button
+                              title={`Edit Renewal #${lastRowEvent.renewal_sequence}`}
+                              onClick={(e) => {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                                setPendingEditEventId(lastRowEvent.id);
+                                setHistoryClientId(client.id);
+                              }}
+                              className="p-1.5 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60 transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              disabled={deletingEventId === lastRowEvent.id}
+                              title={`Delete Renewal #${lastRowEvent.renewal_sequence}`}
+                              onClick={async () => {
+                                if (
+                                  !window.confirm(
+                                    `Delete Renewal #${lastRowEvent.renewal_sequence} for "${client.name}"? This cannot be undone.`
+                                  )
+                                ) {
+                                  return;
+                                }
+                                setRowDeleteError(null);
+                                setDeletingEventId(lastRowEvent.id);
+                                try {
+                                  await onDeleteRenewalEvent(lastRowEvent.id);
+                                } catch (err) {
+                                  setRowDeleteError({
+                                    clientId: client.id,
+                                    message: err instanceof Error ? err.message : 'Could not delete this renewal record.',
+                                  });
+                                } finally {
+                                  setDeletingEventId(null);
+                                }
+                              }}
+                              className="p-1.5 rounded-lg text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      {rowDeleteError?.clientId === client.id && (
+                        <p className="text-[11px] text-rose-400 mt-1 max-w-[220px]">{rowDeleteError.message}</p>
+                      )}
                     </td>
                   </tr>
                 );
@@ -711,7 +782,11 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           client={historyClient}
           events={clientRenewalEventsByClientId[historyClient.id] || []}
           anchor={popoverAnchor}
-          onClose={() => setHistoryClientId(null)}
+          initialEditEventId={pendingEditEventId}
+          onClose={() => {
+            setHistoryClientId(null);
+            setPendingEditEventId(null);
+          }}
           onUpdate={onUpdateRenewalEvent}
           onDelete={onDeleteRenewalEvent}
         />
@@ -800,13 +875,28 @@ const EmployeeTargetRow: React.FC<{
 }> = ({ row, month, canManageTargets, onSetEmployeeTarget }) => {
   const [draft, setDraft] = useState(row.target != null ? String(row.target) : '');
   const [isSaving, setIsSaving] = useState(false);
+  // Owner's 2026-12-01 report: clicking Save "did nothing" — onSetEmployeeTarget's RPC
+  // (upsert_renewal_employee_target) enforces its own permission check server-side and throws on
+  // failure, but this call site never caught that, so a rejected RPC was a silent unhandled
+  // promise rejection: the button re-enabled with no visible error, indistinguishable from
+  // nothing having happened at all. error/justSaved below make both outcomes visible.
+  const [error, setError] = useState('');
+  const [justSaved, setJustSaved] = useState(false);
 
   const handleSave = async () => {
+    setJustSaved(false);
     const value = Number(draft);
-    if (!draft || Number.isNaN(value) || value < 0) return;
+    if (!draft || Number.isNaN(value) || value < 0) {
+      setError('Enter a target of 0 or more.');
+      return;
+    }
+    setError('');
     setIsSaving(true);
     try {
       await onSetEmployeeTarget(row.employeeId, `${month}-01`, value);
+      setJustSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save this target.');
     } finally {
       setIsSaving(false);
     }
@@ -821,20 +911,27 @@ const EmployeeTargetRow: React.FC<{
       <td className="p-2 text-emerald-400 font-mono">{row.achieved.toLocaleString()}</td>
       <td className="p-2 text-stone-300 font-mono">{row.target != null ? row.target.toLocaleString() : '—'}</td>
       {canManageTargets && (
-        <td className="p-2 flex items-center gap-2">
-          <input
-            type="number"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            className="w-24 px-2 py-1 rounded-lg text-xs bg-stone-900/60 border border-stone-700/50 text-stone-200"
-          />
-          <button
-            onClick={handleSave}
-            disabled={isSaving}
-            className="px-2 py-1 rounded-lg text-[11px] font-bold text-emerald-200 bg-emerald-900/40 hover:bg-emerald-800/60 disabled:opacity-50"
-          >
-            {isSaving ? '...' : 'Save'}
-          </button>
+        <td className="p-2">
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              value={draft}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setJustSaved(false);
+              }}
+              className="w-24 px-2 py-1 rounded-lg text-xs bg-stone-900/60 border border-stone-700/50 text-stone-200"
+            />
+            <button
+              onClick={handleSave}
+              disabled={isSaving}
+              className="px-2 py-1 rounded-lg text-[11px] font-bold text-emerald-200 bg-emerald-900/40 hover:bg-emerald-800/60 disabled:opacity-50"
+            >
+              {isSaving ? '...' : 'Save'}
+            </button>
+            {justSaved && !error && <span className="text-[11px] text-emerald-400">Saved ✓</span>}
+          </div>
+          {error && <p className="text-[11px] text-rose-400 mt-1 max-w-[200px]">{error}</p>}
         </td>
       )}
     </tr>
@@ -874,21 +971,28 @@ const AnchoredPopover: React.FC<{
   );
 };
 
-// Read-only — every row here is written only by confirm_client_renewal (Client Dashboard's
-// "Confirm Renewal" form); there is nothing to edit or delete from this view. Mirrors the
-// "Renewal History" list already shown on the Client Dashboard (Client Dates card), just
-// surfaced here too so the AM doesn't have to leave this screen to see past renewal dates.
+// Mirrors the "Renewal History" list already shown on the Client Dashboard (Client Dates card),
+// just surfaced here too so the AM doesn't have to leave this screen to see past renewal dates.
+// Every row is originally written by confirm_client_renewal (Client Dashboard's "Confirm
+// Renewal" form), but — owner's 2026-12-01 request — a wrong date entered there (or anywhere
+// else) needs to be fixable here: each event below has its own Edit/Delete, wired to
+// onUpdate/onDelete.
 const RenewalHistoryPopover: React.FC<{
   client: ClientRecord;
   events: ClientRenewalEventRecord[];
   anchor: { x: number; y: number };
+  // Set only when this popover was opened via the main table row's own Edit button (ACTIONS
+  // column) rather than the "Renewal History" badge — jumps straight into editing that one event
+  // instead of making the AM find it in the list and click Edit again.
+  initialEditEventId?: string | null;
   onClose: () => void;
   onUpdate: (eventId: string, patch: { completed_target_date: string; actual_renewal_date: string }) => Promise<void>;
   onDelete: (eventId: string) => Promise<void>;
-}> = ({ client, events, anchor, onClose, onUpdate, onDelete }) => {
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [targetInput, setTargetInput] = useState('');
-  const [confirmedInput, setConfirmedInput] = useState('');
+}> = ({ client, events, anchor, initialEditEventId, onClose, onUpdate, onDelete }) => {
+  const initialEvent = initialEditEventId ? events.find((e) => e.id === initialEditEventId) : undefined;
+  const [editingId, setEditingId] = useState<string | null>(initialEvent ? initialEvent.id : null);
+  const [targetInput, setTargetInput] = useState(initialEvent?.completed_target_date || '');
+  const [confirmedInput, setConfirmedInput] = useState(initialEvent?.actual_renewal_date || '');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
