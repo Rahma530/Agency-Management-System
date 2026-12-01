@@ -9590,6 +9590,7 @@ export default function App() {
                     onUpdatePaymentTracking={handleUpdatePaymentTracking}
                     onUpdateClientDates={handleUpdateClientDates}
                     onUpdateClientDetails={handleUpdateClientDetails}
+                    onRecordUpsell={handleRecordRenewalUpsell}
                     onUpdateClientAccess={handleUpdateClientAccess}
                     onFetchClientAccess={handleFetchClientAccess}
                     briefAttachments={briefAttachments}
@@ -9682,6 +9683,7 @@ export default function App() {
                     onUpdateClientDates={handleUpdateClientDates}
                     onUpdateClientDetails={handleUpdateClientDetails}
                     onUpdateClientAccess={handleUpdateClientAccess}
+                    onRecordUpsell={handleRecordRenewalUpsell}
                     onFetchClientAccess={handleFetchClientAccess}
                     briefAttachments={briefAttachments}
                     onUploadBriefAttachment={handleUploadBriefAttachment}

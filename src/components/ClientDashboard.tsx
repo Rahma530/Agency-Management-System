@@ -277,6 +277,16 @@ interface ClientDashboardProps {
   // onUpdateClientDates above, for the same reason (update_client_details's own role gate, or its
   // key allow-list/validation, can reject a patch this modal's own client-side checks let through).
   onUpdateClientDetails: (clientId: string, patch: Record<string, unknown>) => Promise<void>;
+  // Upsell quick-add control below (handleAddUpsellService) — records through
+  // record_client_upsell (20270214000000_client_upsells_history.sql) instead of the generic
+  // onUpdateClientDetails patch, so this entry point gets the exact same durable history as the
+  // AM Renewal screen's own "Register Event -> Upsell" flow. Optional only so this file still
+  // compiles for any caller that hasn't been updated to pass it yet; the quick-add control itself
+  // is hidden when it's missing (see handleAddUpsellService's guard).
+  onRecordUpsell?: (
+    clientId: string,
+    patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }
+  ) => Promise<void>;
   onUpdateClientAccess?: (clientId: string, updates: Partial<ClientAccessFields>) => Promise<void>;
   // Fetches the 10 Client Access columns via the get_client_access() RPC — called only when the
   // Client Access section is opened (not eagerly with the rest of the client), since
@@ -379,6 +389,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   onUpdatePaymentTracking,
   onUpdateClientDates,
   onUpdateClientDetails,
+  onRecordUpsell,
   onUpdateClientAccess,
   onFetchClientAccess,
   briefAttachments = [],
@@ -1018,7 +1029,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   };
 
   const handleAddUpsellService = async () => {
-    if (!onUpdateClientDetails || !upsellSelection) return;
+    if (!onRecordUpsell || !upsellSelection) return;
     if (services.includes(upsellSelection)) {
       setUpsellError('This client already has this service.');
       return;
@@ -1031,7 +1042,10 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
         ...customServices,
         upsellSelection,
       ]);
-      await onUpdateClientDetails(client.id, { services: nextServices, other_services: nextOtherServices });
+      // record_client_upsell (20270214000000_client_upsells_history.sql) — same durable history
+      // the AM Renewal screen's own Upsell flow writes, not the generic onUpdateClientDetails
+      // patch this used to call (see this file's onRecordUpsell prop comment for why).
+      await onRecordUpsell(client.id, { services: nextServices, other_services: nextOtherServices });
       setUpsellSelection('');
     } catch (err) {
       setUpsellError(err instanceof Error ? err.message : 'Could not add this service. Please try again.');
@@ -1784,8 +1798,9 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
 
                   {/* Upsell (Client Renewals, 2026-11-18): add one extra service to this client's
                       package right now — once added it becomes a normal part of the package
-                      above, not a separate tracked thing. */}
-                  {canEditThisClient && onUpdateClientDetails && (
+                      above. 2026-12-01: now durably logged to client_upsells too (see
+                      onRecordUpsell prop), not just a plain client patch. */}
+                  {canEditThisClient && onRecordUpsell && (
                     <div className="mt-3 pt-3 border-t border-purple-900/20 flex items-center gap-2">
                       <select
                         value={upsellSelection}
