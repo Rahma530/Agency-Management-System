@@ -1080,6 +1080,11 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
   // newTaskTypeOther only applies when the selected row's is_other flag is set.
   const [newTaskType, setNewTaskType] = useState<string>('');
   const [newTaskTypeOther, setNewTaskTypeOther] = useState('');
+  // "Create directly in Edit" — starts a brand-new task with status 'edit' instead of the usual
+  // 'todo'. Unaffected by the 2026-11-17 reversal of the drag-an-existing-task-into-Edit
+  // duplication behavior (see handleMoveStatus) — this is a separate, still-current path that was
+  // never about duplicating anything.
+  const [newCreateAsEdit, setNewCreateAsEdit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   // Create-modal failure banner — rendered inline at the top of the modal itself, since the
@@ -1314,15 +1319,6 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     [taskTypes, newTeam, newAssigneeRoles.join('|')]
   );
   const newSelectedTaskType = newTaskTypeOptions.find((t) => t.id === newTaskType);
-  // Render-time mirror of the same check handleCreateSubmit already enforces (see that function's
-  // own comment) — without this, the "(optional)" label below never changed even once a team
-  // actually became mandatory, which is misleading: the submit-time block was already live, the
-  // label just never reflected it. Same team resolution as submit time (addSubtaskParent wins).
-  const newTaskTypeTeam = addSubtaskParent ? addSubtaskParent.team : newTeam;
-  const newTaskTypeRequired = useMemo(
-    () => isTaskTypeRequiredForTeam(newTaskTypeTeam, taskTypes, taskDirectoryUsers),
-    [newTaskTypeTeam, taskTypes, taskDirectoryUsers]
-  );
 
   // Same as above for the edit form, with one addition: the task's CURRENT task_type is always
   // included even if it's since been deactivated or no longer matches the (possibly since-changed)
@@ -1430,12 +1426,6 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     return active;
   }, [taskTypes, editTeam, editAssigneeRoles.join('|'), editTaskType]);
   const editSelectedTaskType = editTaskTypeOptions.find((t) => t.id === editTaskType);
-  // Render-time mirror of the same check handleEditSubmit already enforces — see newTaskTypeRequired
-  // above for why this is needed (the "(optional)" label must not lag behind the real rule).
-  const editTaskTypeRequired = useMemo(
-    () => isTaskTypeRequiredForTeam(editTeam, taskTypes, taskDirectoryUsers),
-    [editTeam, taskTypes, taskDirectoryUsers]
-  );
 
   // Operational task assignees: strictly exclude Executive Management and Head of Technical —
   // neither receives personally-assigned task work (both see every task org-wide instead, via
@@ -2007,13 +1997,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
         taskTypeOther: newSelectedTaskType?.is_other ? newTaskTypeOther.trim() || null : null,
         attachments: newAttachments,
         platformIds: newPlatformIds,
-        // Owner's 2026-12-02 instruction: a brand-new task always starts in To Do — there is no
-        // "create directly in Edit" option any more (removed; see this spot's own history). The
-        // only way a task ever reaches Edit status is the existing, separate, audited
-        // move-to-Edit action on an EXISTING task (handleMoveStatus -> onCreateEditSubtask),
-        // which the owner deliberately keeps for herself/whoever she grants it to, after the
-        // task already exists — never at creation time.
-        status: undefined,
+        status: newCreateAsEdit ? 'edit' : undefined,
       };
 
       let submission = currentInput;
@@ -2067,6 +2051,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       setNewBatchId(crypto.randomUUID());
       setNewTaskType('');
       setNewTaskTypeOther('');
+      setNewCreateAsEdit(false);
       setNotification({
         text: addSubtaskParent
           ? 'Subtask created successfully.'
@@ -2100,6 +2085,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     setNewEstimatedHours(recovery.input.estimatedHours ?? 0);
     setNewTaskType(recovery.input.taskType || '');
     setNewTaskTypeOther(recovery.input.taskTypeOther || '');
+    setNewCreateAsEdit(recovery.input.status === 'edit');
     setAddSubtaskParent(recovery.input.parentTaskId
       ? tasks.find((task) => task.id === recovery.input.parentTaskId) || null
       : null);
@@ -2255,9 +2241,8 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     }
     // Same data-driven mandatory Task Type rule as handleCreateSubmit above — see that comment.
     // Re-checked on every edit (not just at creation) since an edit can change the team or clear
-    // a previously-set type. Reuses the render-scope editTaskTypeRequired (declared alongside
-    // editTaskTypeOptions above) rather than recomputing it here, so the label the user is
-    // looking at and the rule actually enforced on submit are always the exact same value.
+    // a previously-set type.
+    const editTaskTypeRequired = isTaskTypeRequiredForTeam(editTeam, taskTypes, taskDirectoryUsers);
     if (editTaskTypeRequired) {
       if (!editSelectedTaskType) {
         setEditError('Task Type is required for this team.');
@@ -4471,23 +4456,13 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 />
               </div>
 
-              {/* Task Type — "(required)"/"(optional)" below is the same live, data-driven rule
-                  handleCreateSubmit already enforces at submit time (isTaskTypeRequiredForTeam —
-                  owner's 2026-12-02 follow-up: mandatory for ANY team/role that actually has
-                  task_types configured for it, not hardcoded to Creative & Design). The label
-                  used to always read "(optional)" even once a team became mandatory — fixed so it
-                  never again undersells a rule that was already being enforced. When required,
-                  the "-- No Task Type --" placeholder is hidden so the dropdown can't silently
-                  settle on no selection. Managers (executive/head_of_technical) additionally get
-                  the Add type/Edit types controls below, so they can add the first type for a new
-                  team/role right from here. */}
+              {/* Task Type (optional) — always shown, same as every other role; never required.
+                  Managers (executive/head_of_technical) additionally get the Add type/Edit types
+                  controls below, so they can add the first type for a new team/role right from
+                  here. */}
               <div>
                 <label className="text-xs font-semibold text-stone-300 block mb-1">
-                  Task Type {newTaskTypeRequired ? (
-                    <span className="text-red-400">(required)</span>
-                  ) : (
-                    '(optional)'
-                  )}:
+                  Task Type (optional):
                 </label>
                 {canManageTaskTypes && !activeRecovery && (
                   <div className="mb-1.5">
@@ -4505,16 +4480,9 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                   disabled={!!activeRecovery}
                   value={newTaskType}
                   onChange={(e) => setNewTaskType(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl text-xs bg-stone-900 border text-white focus:outline-none focus:border-purple-500 ${
-                    newTaskTypeRequired && !newTaskType ? 'border-red-500/60' : 'border-stone-800'
-                  }`}
+                  className="w-full px-3 py-2 rounded-xl text-xs bg-stone-900 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
                 >
-                  {!newTaskTypeRequired && (
-                    <option value="" className="bg-stone-900 text-stone-400">-- No Task Type --</option>
-                  )}
-                  {newTaskTypeRequired && !newTaskType && (
-                    <option value="" className="bg-stone-900 text-stone-400">-- Select a Task Type --</option>
-                  )}
+                  <option value="" className="bg-stone-900 text-stone-400">-- No Task Type --</option>
                   {newTaskTypeOptions.map((t) => (
                     <option key={t.id} value={t.id} className="bg-stone-900 text-white">{t.label}</option>
                   ))}
@@ -4618,11 +4586,21 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 />
               </div>
 
-              {/* "Create directly in Edit" checkbox removed, owner's 2026-12-02 instruction: a
-                  brand-new task must always start in To Do, never Edit, so creators can't bypass
-                  that default by title/habit. Moving a task to Edit afterward still works exactly
-                  as before, unchanged, via the existing move-to-Edit action on an existing task
-                  (handleMoveStatus -> onCreateEditSubtask). */}
+              <div>
+                <label className="flex items-center gap-2 text-xs font-semibold text-stone-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!!activeRecovery}
+                    checked={newCreateAsEdit}
+                    onChange={(e) => setNewCreateAsEdit(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-[var(--indigo-ink)]"
+                  />
+                  <span>Create directly in Edit</span>
+                </label>
+                <p className="text-[10px] text-stone-500 mt-1">
+                  Starts this task in the Edit column instead of To Do.
+                </p>
+              </div>
 
               <div>
                 <label className="mb-1 block text-xs font-semibold text-stone-300">Attachments:</label>
@@ -4879,17 +4857,13 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 />
               </div>
 
-              {/* Task Type — same live "(required)"/"(optional)" rule as the create form above
-                  (see that section's comment); includes the task's current type even if it's
-                  since been deactivated, so editing never silently drops it. Managers
-                  additionally get the Add type/Edit types controls below. */}
+              {/* Task Type (optional) — always shown, same as every other role; includes the
+                  task's current type even if it's since been deactivated, so editing never
+                  silently drops it. Managers additionally get the Add type/Edit types controls
+                  below. */}
               <div>
                 <label className="text-xs font-semibold text-stone-300 block mb-1">
-                  Task Type {editTaskTypeRequired ? (
-                    <span className="text-red-400">(required)</span>
-                  ) : (
-                    '(optional)'
-                  )}:
+                  Task Type (optional):
                 </label>
                 {canManageTaskTypes && (
                   <div className="mb-1.5">
@@ -4906,16 +4880,9 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 <select
                   value={editTaskType}
                   onChange={(e) => setEditTaskType(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-xl text-xs bg-stone-900 border text-white focus:outline-none focus:border-purple-500 ${
-                    editTaskTypeRequired && !editTaskType ? 'border-red-500/60' : 'border-stone-800'
-                  }`}
+                  className="w-full px-3 py-2 rounded-xl text-xs bg-stone-900 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
                 >
-                  {!editTaskTypeRequired && (
-                    <option value="" className="bg-stone-900 text-stone-400">-- No Task Type --</option>
-                  )}
-                  {editTaskTypeRequired && !editTaskType && (
-                    <option value="" className="bg-stone-900 text-stone-400">-- Select a Task Type --</option>
-                  )}
+                  <option value="" className="bg-stone-900 text-stone-400">-- No Task Type --</option>
                   {editTaskTypeOptions.map((t) => (
                     <option key={t.id} value={t.id} className="bg-stone-900 text-white">
                       {t.label}{!t.is_active ? ' (inactive)' : ''}
