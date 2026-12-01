@@ -619,6 +619,14 @@ export interface TaskAssigneeLogRecord {
 // 6c. task_types — admin-managed reference list of selectable task types, each scoped to either
 // a team (scope_value is an OPERATIONAL_TEAMS value) or a role (scope_value is a UserRole). See
 // supabase/migrations/20261031900000_task_types.sql.
+//
+// points (20270216100000_task_types_points_column.sql): the Creative points system's own points
+// value for this type — admin-set (executive/head_of_technical, same task_types_write_rls/
+// task_types_update_rls as every other column here), fully editable from the UI
+// (TaskTypeManager.tsx/TaskTypeInlineManager.tsx — add a type, set its points, change or clear
+// them later, no code change ever needed again). 0 for a type nobody has assigned points to yet
+// (every non-Creative type, and "Other"). Read by src/lib/taskTypePoints.ts's getTaskTypePoints()
+// wherever a task's points need resolving — never hardcoded elsewhere.
 export interface TaskTypeRecord {
   id: string;
   scope_type: 'team' | 'role';
@@ -627,6 +635,7 @@ export interface TaskTypeRecord {
   is_other: boolean;
   sort_order: number;
   is_active: boolean;
+  points: number;
   created_at?: string;
   updated_at?: string;
 }

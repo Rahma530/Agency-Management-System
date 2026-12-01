@@ -47,11 +47,13 @@ import {
   TaskAssigneeRecord,
   TaskAttachmentRecord,
   TaskCommentRecord,
+  TaskTypeRecord,
   UserRole,
 } from '../types/database';
 import { getTodayStr, isTaskDueToday, isTaskOverdueForAssignee, isTaskWorkloadOpen, sortTasksByPriorityThenDueDate, countDeliveredTodayByActor, sumDeliveredTodayPointsByActor, DeliveryEventRow } from '../lib/employeeWork';
 import { isActiveEmployee, canHardDeleteTasks } from '../lib/permissions';
 import { TEAM_LEAD_ROLES, resolveDailyWorkCapacityLimit, isCreativeCapacityRole } from '../lib/capacity';
+import { buildTaskTypePointsMap } from '../lib/taskTypePoints';
 import { resolveDailyTaskTarget } from '../lib/designerScheduling';
 import { TASK_STATUS_ORDER, isTaskDone, canCloseTask, canSubmitTaskForClosing, canShowDoneLink, parseDoneLinks, resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { computeTaskDeletionPreview, collectTaskSubtreeIds, StagedTaskAttachment } from '../lib/taskOperations';
@@ -81,6 +83,10 @@ interface DailyOperationsModuleProps {
   // Only read for computeTaskDeletionPreview's own count below (Task Delete confirm modal) —
   // same already-RLS-scoped App.tsx state CrossTeamTaskBoard.tsx uses for the exact same purpose.
   taskComments?: TaskCommentRecord[];
+  // Creative points system (owner's brief, 2026-12-01) — admin-editable points now live on
+  // task_types.points, resolved live here, same as everywhere else (CapacityManagement.tsx,
+  // EmployeePerformancePage.tsx).
+  taskTypes: TaskTypeRecord[];
   // App.tsx now only bulk-loads comments/attachments for still-open tasks (see its own comment on
   // loadedTaskThreadIdsRef) — called the moment a task's Details modal opens, and again with the
   // whole selection right before the bulk-delete preview needs real counts, so a closed/archived
@@ -145,6 +151,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
   taskDeliveryEvents = [],
   taskAttachments = [],
   taskComments = [],
+  taskTypes,
   onEnsureTaskThreadLoaded,
   onEnsureTaskThreadsLoaded,
   users,
@@ -331,6 +338,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
     [taskDeliveryEvents, taskAssignees, effectiveEmployee.id, effectiveTodayStr]
   );
   const dailyTaskTarget = useMemo(() => resolveDailyTaskTarget(effectiveEmployee), [effectiveEmployee]);
+  const taskTypePointsMap = useMemo(() => buildTaskTypePointsMap(taskTypes), [taskTypes]);
   // Creative points system (owner's brief, 2026-12-01) — employee-facing "Delivered Today" card,
   // points instead of (really: alongside) plain task count. Same event-sourced data as
   // deliveredToday above, just summed as points — see sumDeliveredTodayPointsByActor's own
@@ -341,9 +349,9 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
   const pointsToday = useMemo(
     () =>
       isCreativeCapacityRole(effectiveEmployee.role)
-        ? sumDeliveredTodayPointsByActor(effectiveEmployee.id, taskDeliveryEvents, taskAssignees, tasks, effectiveTodayStr)
+        ? sumDeliveredTodayPointsByActor(effectiveEmployee.id, taskDeliveryEvents, taskAssignees, tasks, effectiveTodayStr, taskTypePointsMap)
         : 0,
-    [taskDeliveryEvents, taskAssignees, tasks, effectiveEmployee.id, effectiveEmployee.role, effectiveTodayStr]
+    [taskDeliveryEvents, taskAssignees, tasks, effectiveEmployee.id, effectiveEmployee.role, effectiveTodayStr, taskTypePointsMap]
   );
 
   // Helper date functions — shared with MyWorkHub.tsx via lib/employeeWork.ts. isOverdue uses
@@ -540,7 +548,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
       // Same points figure as the self-view card above, for the manager's per-member summary —
       // see pointsToday's own comment.
       const pointsToday = isCreativeCapacityRole(member.role)
-        ? sumDeliveredTodayPointsByActor(member.id, taskDeliveryEvents, taskAssignees, tasks, effectiveTodayStr)
+        ? sumDeliveredTodayPointsByActor(member.id, taskDeliveryEvents, taskAssignees, tasks, effectiveTodayStr, taskTypePointsMap)
         : 0;
 
       return {
@@ -559,7 +567,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
         rate,
       };
     });
-  }, [teamMembers, tasks, taskAssignees, taskDeliveryEvents, todayStr, effectiveTodayStr]);
+  }, [teamMembers, tasks, taskAssignees, taskDeliveryEvents, todayStr, effectiveTodayStr, taskTypePointsMap]);
 
   // Daily Logs filtered for current employee or team — sorted by the log's own `date` (newest
   // first), then by `created_at` as a tiebreaker for logs sharing the same date, so a backdated

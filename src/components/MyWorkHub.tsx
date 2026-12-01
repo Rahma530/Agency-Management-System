@@ -34,6 +34,7 @@ import {
   TaskStatus,
   UserRole,
   ServiceType,
+  TaskTypeRecord,
 } from '../types/database';
 import { getRoleInfo, AppModuleId } from '../data/roles';
 import { getTodayStr, isTaskDueToday, isTaskOverdueForAssignee, getSortedEmployeeTasks } from '../lib/employeeWork';
@@ -79,6 +80,9 @@ interface MyWorkHubProps {
   users?: UserRecord[];
   extraNotes: ExtraNoteRecord[];
   capacityLogs: CapacityLogRecord[];
+  // Creative points system (owner's brief, 2026-12-01) — forwarded straight to
+  // EmployeePerformancePage's "My Performance" modal below.
+  taskTypes: TaskTypeRecord[];
   onUpdateTaskStatus: (taskId: string, newStatus: TaskStatus) => Promise<void>;
   // Returns the persisted row's id — needed to then attach any staged files to this specific log
   // via onUploadDailyLogAttachment, which must happen AFTER the row exists.
@@ -191,6 +195,7 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
   users = [],
   extraNotes,
   capacityLogs,
+  taskTypes,
   onUpdateTaskStatus,
   onCreateDailyLog,
   onUpdateDailyLog,
@@ -1344,6 +1349,7 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
           taskAssignees={taskAssignees}
           assignments={assignments}
           capacityLogs={capacityLogs}
+          taskTypes={taskTypes}
           onClose={() => setIsPerformanceOpen(false)}
         />
       )}

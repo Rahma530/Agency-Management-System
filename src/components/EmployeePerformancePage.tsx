@@ -1,11 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { X, Gauge, TrendingUp, Building2, CheckSquare, Sparkles, Calendar, Star } from 'lucide-react';
-import { UserRecord, ClientRecord, TaskRecord, TaskAssigneeRecord, AssignmentRecord, CapacityLogRecord } from '../types/database';
+import { UserRecord, ClientRecord, TaskRecord, TaskAssigneeRecord, AssignmentRecord, CapacityLogRecord, TaskTypeRecord } from '../types/database';
 import { getRoleInfo } from '../data/roles';
 import { getUserCapacityData, isCreativeCapacityRole } from '../lib/capacity';
 import { resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { toCairoDateStr } from '../lib/employeeWork';
-import { getTaskTypePoints } from '../lib/taskTypePoints';
+import { getTaskTypePoints, buildTaskTypePointsMap } from '../lib/taskTypePoints';
 import { resolveComparisonPeriods, ComparisonGranularity } from '../lib/reportingEngine';
 
 interface EmployeePerformancePageProps {
@@ -16,6 +16,9 @@ interface EmployeePerformancePageProps {
   taskAssignees: TaskAssigneeRecord[];
   assignments: AssignmentRecord[];
   capacityLogs: CapacityLogRecord[];
+  // Creative points system (owner's brief, 2026-12-01) — admin-editable points live on
+  // task_types.points now, resolved live here just like every other screen.
+  taskTypes: TaskTypeRecord[];
   onClose: () => void;
 }
 
@@ -145,9 +148,11 @@ export const EmployeePerformancePage: React.FC<EmployeePerformancePageProps> = (
   taskAssignees,
   assignments,
   capacityLogs,
+  taskTypes,
   onClose,
 }) => {
   const roleInfo = getRoleInfo(employee.role);
+  const taskTypePointsMap = useMemo(() => buildTaskTypePointsMap(taskTypes), [taskTypes]);
   // Mirrors getUserCapacityData's own 3-way split (src/lib/capacity.ts): the creative roles are
   // measured by today's delivered count, every other role (AM, the 4 team leads, and every other
   // service agent alike) by distinct active clients — team leads just show that count for
@@ -201,9 +206,9 @@ export const EmployeePerformancePage: React.FC<EmployeePerformancePageProps> = (
         const deliveredDate = toCairoDateStr(t.delivered_at);
         return deliveredDate >= performanceRange.start && deliveredDate <= performanceRange.end;
       })
-      .map((t) => ({ task: t, points: getTaskTypePoints(t.task_type) }))
+      .map((t) => ({ task: t, points: getTaskTypePoints(t.task_type, taskTypePointsMap) }))
       .sort((a, b) => (b.task.delivered_at || '').localeCompare(a.task.delivered_at || ''));
-  }, [isCreative, employeeTasks, performanceRange]);
+  }, [isCreative, employeeTasks, performanceRange, taskTypePointsMap]);
   const totalPointsInPeriod = useMemo(
     () => pointsTasksInPeriod.reduce((sum, row) => sum + row.points, 0),
     [pointsTasksInPeriod]

@@ -9253,6 +9253,7 @@ export default function App() {
                   users={users}
                   extraNotes={extraNotes}
                   capacityLogs={capacityLogs}
+                  taskTypes={taskTypes}
                   onUpdateTaskStatus={handleUpdateTaskStatus}
                   onCreateDailyLog={handleCreateDailyLog}
                   onUpdateDailyLog={handleUpdateDailyLog}
@@ -9638,6 +9639,7 @@ export default function App() {
                   taskAssignees={taskAssignees}
                   assignments={assignments}
                   capacityLogs={capacityLogs}
+                  taskTypes={taskTypes}
                   currentUser={currentUser}
                   onUpdateUserCapacity={handleUpdateUserCapacity}
                   onLogCapacity={handleLogCapacity}
@@ -9799,6 +9801,7 @@ export default function App() {
                   taskDeliveryEvents={taskDeliveryEvents}
                   taskAttachments={taskAttachments}
                   taskComments={taskComments}
+                  taskTypes={taskTypes}
                   onEnsureTaskThreadLoaded={ensureTaskThreadLoaded}
                   onEnsureTaskThreadsLoaded={ensureTaskThreadsLoaded}
                   users={users}

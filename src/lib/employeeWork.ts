@@ -1,4 +1,4 @@
-import { TaskRecord, TaskPriority, TaskStatus, TaskAssigneeRecord, TaskEventRecord } from '../types/database';
+import { TaskRecord, TaskPriority, TaskStatus, TaskAssigneeRecord, TaskEventRecord, TaskTypeRecord } from '../types/database';
 import { isTaskDone, resolveTaskAssigneeIds } from './taskLifecycle';
 import { getTaskTypePoints } from './taskTypePoints';
 
@@ -62,7 +62,8 @@ export const sumDeliveredTodayPoints = (
   userId: string,
   tasks: TaskRecord[],
   taskAssignees: Pick<TaskAssigneeRecord, 'task_id' | 'user_id'>[],
-  todayStr: string
+  todayStr: string,
+  taskTypes: Pick<TaskTypeRecord, 'id' | 'points'>[] | Map<string, number>
 ): number =>
   tasks
     .filter(
@@ -71,7 +72,7 @@ export const sumDeliveredTodayPoints = (
         toCairoDateStr(t.delivered_at) === todayStr &&
         resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(userId)
     )
-    .reduce((sum, t) => sum + getTaskTypePoints(t.task_type), 0);
+    .reduce((sum, t) => sum + getTaskTypePoints(t.task_type, taskTypes), 0);
 
 // Delivered today, by ACTOR (the Delivered-today card's current rule). countDeliveredToday above
 // counts the FIRST delivery only (tasks.delivered_at is set once), so a task that was delivered
@@ -122,7 +123,8 @@ export const sumDeliveredTodayPointsByActor = (
   events: DeliveryEventRow[],
   taskAssignees: Pick<TaskAssigneeRecord, 'task_id' | 'user_id'>[],
   tasks: Pick<TaskRecord, 'id' | 'task_type'>[],
-  todayStr: string
+  todayStr: string,
+  taskTypes: Pick<TaskTypeRecord, 'id' | 'points'>[] | Map<string, number>
 ): number => {
   const counted = new Set<string>();
   for (const event of events) {
@@ -137,7 +139,7 @@ export const sumDeliveredTodayPointsByActor = (
   const tasksById = new Map(tasks.map((t) => [t.id, t]));
   let total = 0;
   for (const taskId of counted) {
-    total += getTaskTypePoints(tasksById.get(taskId)?.task_type);
+    total += getTaskTypePoints(tasksById.get(taskId)?.task_type, taskTypes);
   }
   return total;
 };

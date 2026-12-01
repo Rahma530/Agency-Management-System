@@ -36,6 +36,7 @@ import {
   CapacityLogRecord,
   ExtraNoteRecord,
   UserRole,
+  TaskTypeRecord,
 } from '../types/database';
 import { getRoleInfo, isBuiltInRole } from '../data/roles';
 import { getActiveCustomRole } from '../data/customRoles';
@@ -45,7 +46,7 @@ import { isTeamLeadRole, isCreativeCapacityRole, resolveCapacityLimit, getUserCa
 import { isTaskDone, resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { getEmployeesByDepartment } from '../lib/departmentStaffing';
 import { getTodayStr, sumDeliveredTodayPoints, toCairoDateStr } from '../lib/employeeWork';
-import { getTaskTypePoints } from '../lib/taskTypePoints';
+import { getTaskTypePoints, buildTaskTypePointsMap } from '../lib/taskTypePoints';
 import { ImportDataModal } from './ImportDataModal';
 
 interface CapacityManagementProps {
@@ -57,6 +58,10 @@ interface CapacityManagementProps {
   taskAssignees: TaskAssigneeRecord[];
   assignments: AssignmentRecord[];
   capacityLogs: CapacityLogRecord[];
+  // Creative points system (owner's brief, 2026-12-01) — admin-editable points live on
+  // task_types.points now (20270216100000_task_types_points_column.sql), so every points figure
+  // on this dashboard is resolved from the live list here, never a hardcoded value.
+  taskTypes: TaskTypeRecord[];
   currentUser?: UserRecord;
   onUpdateUserCapacity: (userId: string, newLimit: number) => Promise<void>;
   onLogCapacity?: (agentId: string, date: string, count: number) => Promise<void>;
@@ -86,6 +91,7 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
   taskAssignees,
   assignments,
   capacityLogs,
+  taskTypes,
   currentUser,
   onUpdateUserCapacity,
   onLogCapacity,
@@ -95,6 +101,10 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
 }) => {
   // View mode
   const [viewMode, setViewMode] = useState<ViewMode>('cards');
+
+  // Creative points system — built once per render of the whole list, not once per card/row
+  // (see buildTaskTypePointsMap's own comment).
+  const taskTypePointsMap = useMemo(() => buildTaskTypePointsMap(taskTypes), [taskTypes]);
 
   // Filters
   const [selectedDepartment, setSelectedDepartment] = useState<string>('all');
@@ -929,10 +939,10 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
                 //     is the workload-by-weight figure the brief's "total points per Creative
                 //     employee" asks for.
                 const pointsToday = isCreativeRole
-                  ? sumDeliveredTodayPoints(item.user.id, tasks, taskAssignees, toCairoDateStr(new Date().toISOString()))
+                  ? sumDeliveredTodayPoints(item.user.id, tasks, taskAssignees, toCairoDateStr(new Date().toISOString()), taskTypePointsMap)
                   : 0;
                 const activePoints = isCreativeRole
-                  ? item.activeTasks.reduce((sum, t) => sum + getTaskTypePoints(t.task_type), 0)
+                  ? item.activeTasks.reduce((sum, t) => sum + getTaskTypePoints(t.task_type, taskTypePointsMap), 0)
                   : 0;
                 const isEditingDailyTarget = editingDailyTargetUserId === item.user.id;
                 const canEditDailyTarget =
@@ -1303,7 +1313,7 @@ export const CapacityManagement: React.FC<CapacityManagementProps> = ({
                   // comment for why these are additive, not a replacement of Used Capacity.
                   const isCreativeRoleRow = isCreativeCapacityRole(item.user.role);
                   const pointsTodayRow = isCreativeRoleRow
-                    ? sumDeliveredTodayPoints(item.user.id, tasks, taskAssignees, toCairoDateStr(new Date().toISOString()))
+                    ? sumDeliveredTodayPoints(item.user.id, tasks, taskAssignees, toCairoDateStr(new Date().toISOString()), taskTypePointsMap)
                     : 0;
 
                   let statusBadgeText = 'Available';

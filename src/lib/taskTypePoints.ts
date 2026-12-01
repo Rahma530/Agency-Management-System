@@ -1,33 +1,34 @@
-// Creative Team (Graphic/UI Design pool) points system — owner's brief, 2026-12-01.
-//
-// A fixed, centralized points mapping for the 4 real (non-"Other") task_types rows already
-// seeded under scope_type='role', scope_value='graphic_designer' (20261031900000_task_types.sql):
-// Post=1, Story=1, Logo=5, Brand Identity/Profile=10. Keyed by task_types.id, NOT by label —
-// labels can be renamed via TaskTypeInlineManager/TaskTypeManager's "Rename" action without the
-// row's id changing, and the owner's explicit constraint is "map to the task types that already
-// exist... do not create duplicate Task Types", so no new task_types rows were added for this.
-//
-// 'tt-role-gd-5' (Banners) and 'tt-role-gd-6' (صور منتجات المتجر) are real, active, non-"Other"
-// task types under the same scope that the owner's brief did NOT name a point value for. They
-// resolve to 0 points via getTaskTypePoints's fallback below, same as "Other" and "no type at
-// all" — flagged explicitly in the delivery report as a decision needing her confirmation, not
-// silently guessed.
-export const CREATIVE_TASK_TYPE_POINTS: Record<string, number> = {
-  'tt-role-gd-1': 1, // "Social Media Post" -> brief's "Post"
-  'tt-role-gd-2': 1, // "Social Media Story" -> brief's "Story"
-  'tt-role-gd-3': 5, // "logo" -> brief's "Logo"
-  'tt-role-gd-4': 10, // "Identity" -> brief's "Brand Identity / Profile"
-};
+// Creative Team (Graphic/UI Design pool) points system — owner's brief, 2026-12-01, and her
+// 2026-12-01 follow-up: points are now a real, admin-editable column on task_types itself
+// (public.task_types.points — 20270216100000_task_types_points_column.sql), not a hardcoded
+// mapping in code. Head of Technical/Executive can add a Task Type and set, change, or clear its
+// points entirely from the UI (TaskTypeManager.tsx/TaskTypeInlineManager.tsx) — no code change,
+// ever, to add a new priced type or reprice an existing one. This file now only resolves a
+// task's points from the live task_types data passed in; it holds no point VALUES of its own.
+import { TaskTypeRecord } from '../types/database';
 
-// Points for a task's task_type (a task_types.id, or null/undefined for an untagged/legacy task).
-// Never manually overridable from the UI — there is no points field on TaskRecord and no input
-// anywhere that writes one; a task's points are ALWAYS derived from its task_type at read time,
-// by every screen that shows them (Capacity dashboard, My Performance, employee Capacity view),
-// so there is nothing for an employee to edit and nothing that can drift out of sync with the
-// type mapping above.
-export function getTaskTypePoints(taskTypeId: string | null | undefined): number {
+// Points for a task's task_type (a task_types.id, or null/undefined for an untagged/legacy
+// task), looked up from the live `taskTypes` list (the same list every screen already has
+// loaded — App.tsx's own `taskTypes` state, threaded down as a prop). 0 for an untagged task, a
+// deleted/unknown id (defensive — task_types has no DELETE policy, so this should only happen
+// for genuinely bad data), or a real type nobody has set points for yet (points defaults to 0 on
+// the column itself — see that migration). Accepts either the full array or a prebuilt Map (via
+// buildTaskTypePointsMap below) so a caller doing this many times in one render isn't rebuilding
+// the lookup on every call.
+export function getTaskTypePoints(
+  taskTypeId: string | null | undefined,
+  taskTypes: Pick<TaskTypeRecord, 'id' | 'points'>[] | Map<string, number>
+): number {
   if (!taskTypeId) return 0;
-  return CREATIVE_TASK_TYPE_POINTS[taskTypeId] ?? 0;
+  if (taskTypes instanceof Map) return taskTypes.get(taskTypeId) ?? 0;
+  return taskTypes.find((t) => t.id === taskTypeId)?.points ?? 0;
+}
+
+// For a caller that resolves points for many tasks in the same pass (capacity cards, the
+// performance-period breakdown, the daily-delivered-points scans) — build the id->points Map
+// once and pass it to every getTaskTypePoints call instead of re-scanning the array each time.
+export function buildTaskTypePointsMap(taskTypes: Pick<TaskTypeRecord, 'id' | 'points'>[]): Map<string, number> {
+  return new Map(taskTypes.map((t) => [t.id, t.points]));
 }
 
 // The team value shared by every role in the Creative design pool below (graphic_designer.team,
