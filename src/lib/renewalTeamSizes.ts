@@ -17,9 +17,8 @@
 // 'graphic_design' stays at +0: it's injected as an always-on baseline for every client
 // regardless of selection (see getClientServices's own note), so it was never one of the table's
 // countable services either, in both the old and new formula.
-// 'branding' (الهوية البصرية) is still genuinely unconfirmed: unlike interface, the superseded
-// table never gave it a number in any bucket (no combination involving it was ever defined), so
-// there is no "number already said before" to reuse for it. Still +0 until she gives one.
+// 'branding' (الهوية البصرية) — owner confirmed 2026-12-02: adds NOTHING on top of the base 4,
+// same as 'graphic_design'. A client with only branding (no other service) stays at exactly 4.
 //
 // Unlike the superseded table, this never returns null: a brand-new client with no services at
 // all is still exactly 4 (the base), not "—".
