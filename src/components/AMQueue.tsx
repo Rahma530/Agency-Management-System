@@ -66,7 +66,7 @@ import { getUserCapacityData, getCapacityIndicator } from '../lib/capacity';
 import { isActiveEmployee, canSeeContractValue, canAccessClientOnboarding, canMergeClients } from '../lib/permissions';
 import { matchesClientQuery } from '../lib/clientSearch';
 import { getClientServices, getDisplayableClientServices, SERVICE_LABELS, SERVICE_BADGE_COLORS } from '../lib/clientServices';
-import { CLIENT_STATUS_META, compareClientsForPortfolio, isExternalClient } from '../lib/clientStatus';
+import { CLIENT_STATUS_META, compareByClientStatus, compareClientsForPortfolio, isExternalClient } from '../lib/clientStatus';
 import { ClientCompanyId, CLIENT_COMPANY_OPTIONS, getClientCompanyLabel } from '../lib/clientCompany';
 import {
   DndContext,
@@ -617,6 +617,28 @@ export const AMQueue: React.FC<AMQueueProps> = ({
   // The "Total In Onboarding" stats card reuses this same state (set to 'onboarding') rather than
   // its own boolean, since it's just another status filter.
   const [statusFilter, setStatusFilter] = useState<ClientStatus | 'all'>('all');
+  // Owner's 2026-12-02 request: the Client Portfolio table has 3 ways to order rows, and she
+  // picks which one — persisted per-browser, same pattern as Mentorship Tracker's view-mode
+  // toggle. 'status': pure status order (onboarding/active/renewal/hold/closed), ignoring
+  // sort_order entirely — this is the fix for her reported bug, where a brand-new client (no
+  // sort_order yet) always sank behind every client that HAD been manually dragged at least
+  // once, regardless of its own status. 'date': join date (start_date) descending, newest first.
+  // 'manual': the original drag-and-drop behavior (compareClientsForPortfolio), unchanged —
+  // she asked to keep this option available, not replace it.
+  const [portfolioSortMode, setPortfolioSortMode] = useState<'status' | 'date' | 'manual'>(() => {
+    if (typeof window === 'undefined') return 'status';
+    const saved = window.localStorage.getItem('amqueue_portfolio_sort_mode');
+    return saved === 'status' || saved === 'date' || saved === 'manual' ? saved : 'status';
+  });
+  const setPortfolioSortModeAndRemember = (mode: 'status' | 'date' | 'manual') => {
+    setPortfolioSortMode(mode);
+    try {
+      window.localStorage.setItem('amqueue_portfolio_sort_mode', mode);
+    } catch {
+      // Best-effort only — a storage failure just means the choice doesn't persist, not a
+      // reason to block switching sort modes.
+    }
+  };
   // Company filter (2026-11-07, owner request): which sibling company (Kesra/Fast Growth/Top
   // Rate — src/lib/clientCompany.ts) a client belongs to, display/organization only, same
   // click-to-narrow convention as statusFilter above. 'all' shows every client regardless of
@@ -664,11 +686,20 @@ export const AMQueue: React.FC<AMQueueProps> = ({
         // "Renewals Due Soon" card filter — same renewal_date-within-7-days set as that card's
         // own count.
         .filter((c) => !showRenewalSoonOnly || renewalSoonClientIds.has(c.id))
-        // Onboarding clients (need attention now) first, closed ones last, unless manually
-        // reordered by drag-and-drop — see compareClientsForPortfolio's own comment
-        // (lib/clientStatus.ts) for the full ordering.
+        // Ordering depends on portfolioSortMode (owner's 2026-12-02 request — see its
+        // declaration above for what each mode does):
         .slice()
-        .sort(compareClientsForPortfolio),
+        .sort((a, b) => {
+          if (portfolioSortMode === 'date') {
+            // Newest join date first; clients with no start_date sink to the bottom rather
+            // than being treated as "oldest" (which new Date(null/'') would otherwise do).
+            const aTime = a.start_date ? new Date(a.start_date).getTime() : -Infinity;
+            const bTime = b.start_date ? new Date(b.start_date).getTime() : -Infinity;
+            return bTime - aTime;
+          }
+          if (portfolioSortMode === 'manual') return compareClientsForPortfolio(a, b);
+          return compareByClientStatus(a, b);
+        }),
     [
       visibleClients,
       searchQuery,
@@ -681,6 +712,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
       renewalSoonClientIds,
       isAMTeamLead,
       briefs,
+      portfolioSortMode,
     ]
   );
 
@@ -690,6 +722,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
   // land among the clients currently hidden by that filter. Simplest honest behavior: show the
   // drag handle (and accept drags) only when displayedClients === visibleClients in practice.
   const canReorderClients =
+    portfolioSortMode === 'manual' &&
     !searchQuery &&
     !showMissingDatesOnly &&
     statusFilter === 'all' &&
@@ -1248,6 +1281,47 @@ export const AMQueue: React.FC<AMQueueProps> = ({
                 }}
               >
                 Board
+              </button>
+            </div>
+            {/* Sort-mode toggle (owner's 2026-12-02 request) — Newest First (by join date),
+                Status (onboarding/active/renewal/hold → closed last), or Manual (the original
+                drag-and-drop order). Choice persists per-browser; see portfolioSortMode above. */}
+            <div className="flex items-center rounded-lg border border-purple-900/40 overflow-hidden text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setPortfolioSortModeAndRemember('date')}
+                className="px-2.5 py-1 transition-colors whitespace-nowrap"
+                style={{
+                  background: portfolioSortMode === 'date' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioSortMode === 'date' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+                title="Sort by join date, newest first"
+              >
+                Newest First
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortfolioSortModeAndRemember('status')}
+                className="px-2.5 py-1 transition-colors whitespace-nowrap"
+                style={{
+                  background: portfolioSortMode === 'status' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioSortMode === 'status' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+                title="Sort by status: Onboarding/Active first, Closed last"
+              >
+                Status
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortfolioSortModeAndRemember('manual')}
+                className="px-2.5 py-1 transition-colors whitespace-nowrap"
+                style={{
+                  background: portfolioSortMode === 'manual' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioSortMode === 'manual' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+                title="Drag and drop to set a custom order yourself"
+              >
+                Manual
               </button>
             </div>
           </div>
