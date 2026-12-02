@@ -30,13 +30,14 @@
 // page needs no page-specific CSS to look right in both themes.
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, Clock, FileSignature, Pencil, Search, Trash2, Upload, Users as UsersIcon } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Clock, FileSignature, Pencil, Search, Trash2, Upload, Users as UsersIcon, X } from 'lucide-react';
 import {
   ClientContractRecord,
   ClientRecord,
   ClientRenewalEventRecord,
   ClientRenewalPaymentRecord,
   RenewalEmployeeTargetRecord,
+  RenewalOverallTargetRecord,
   RenewalPaymentChannel,
   ServiceType,
   UserRecord,
@@ -163,6 +164,9 @@ interface ClientRenewalsPageProps {
   // refreshClientRenewalEvents, which orders it server-side).
   clientRenewalEventsByClientId: Record<string, ClientRenewalEventRecord[]>;
   renewalEmployeeTargets: RenewalEmployeeTargetRecord[];
+  // Owner's 2026-12-02 request: one team-wide target per month, shown/edited next to "Achieved"
+  // on this page's Due/Achievements header bar — separate from the per-employee breakdown above.
+  renewalOverallTargets: RenewalOverallTargetRecord[];
   users: UserRecord[];
   currentUser: UserRecord;
   canManageTargets: boolean;
@@ -188,6 +192,7 @@ interface ClientRenewalsPageProps {
     input: { amountPaid: number; paymentChannel: RenewalPaymentChannel; transferScreenshot: File }
   ) => Promise<void>;
   onSetEmployeeTarget: (employeeId: string, month: string, targetValue: number) => Promise<void>;
+  onSetOverallTarget: (month: string, targetValue: number) => Promise<void>;
   onRecordUpsell: (
     clientId: string,
     patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }
@@ -233,12 +238,14 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   clientRenewalPayments,
   clientRenewalEventsByClientId,
   renewalEmployeeTargets,
+  renewalOverallTargets,
   users,
   currentUser,
   canManageTargets,
   onRecordRenewalPayment,
   onAddRenewalInstallment,
   onSetEmployeeTarget,
+  onSetOverallTarget,
   onRecordUpsell,
   onOpenNewClientEvent,
   onUpdateRenewalEvent,
@@ -456,14 +463,18 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   }, [clientRenewalPayments, renewalEmployeeTargets, users, month, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
 
   // Quick Target/Achieved summary shown on the Due and Achievements tabs (not just buried inside
-  // the separate Team Performance tab) — owner's 2026-11-19 request. Sums every employee this
-  // viewer can currently see (a single row when an Agent filter is set, the viewer's own row plus
-  // reports for a Team Lead, everyone for management).
+  // the separate Team Performance tab) — owner's 2026-11-19 request, then 2026-12-02 request to
+  // make "Target" here its own single team-wide editable number (renewal_overall_targets) instead
+  // of a sum of the per-employee targets below — those two are now independent on purpose: this
+  // one answers "what's the team's overall goal", the Team Performance tab still answers "how is
+  // each person doing against their own number". "Achieved" stays exactly what it was: a live sum
+  // of real client_renewal_payments rows, never itself editable.
+  const overallTarget = renewalOverallTargets.find((t) => t.month.slice(0, 7) === month)?.target_value ?? 0;
   const targetAchievedSummary = useMemo(() => {
     const totalAchieved = employeeStats.reduce((sum, row) => sum + row.achieved, 0);
-    const totalTarget = employeeStats.reduce((sum, row) => sum + (row.target ?? 0), 0);
-    return { totalAchieved, totalTarget };
-  }, [employeeStats]);
+    const pct = overallTarget > 0 ? Math.round((totalAchieved / overallTarget) * 100) : null;
+    return { totalAchieved, totalTarget: overallTarget, pct };
+  }, [employeeStats, overallTarget]);
 
   const paymentClient = paymentClientId ? clients.find((c) => c.id === paymentClientId) : null;
   const installmentClient = installmentClientId ? clients.find((c) => c.id === installmentClientId) : null;
@@ -757,12 +768,26 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
 
         {activeSubTab !== 'performance' && (
           <div className="flex items-center gap-2 text-[11px]">
-            <span className="px-2.5 py-1 rounded-full bg-stone-900/50 border border-stone-700/50 text-stone-300">
-              Target: <span className="font-bold text-stone-100">{targetAchievedSummary.totalTarget.toLocaleString()}</span>
-            </span>
+            <OverallTargetBadge
+              target={targetAchievedSummary.totalTarget}
+              month={month}
+              canEdit={canManageTargets}
+              onSave={onSetOverallTarget}
+            />
             <span className="px-2.5 py-1 rounded-full bg-stone-900/50 border border-stone-700/50 text-emerald-400">
               Achieved: <span className="font-bold">{targetAchievedSummary.totalAchieved.toLocaleString()}</span>
             </span>
+            {targetAchievedSummary.pct != null && (
+              <span
+                className={`px-2.5 py-1 rounded-full border font-bold ${
+                  targetAchievedSummary.pct >= 100
+                    ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300'
+                    : 'bg-stone-900/50 border-stone-700/50 text-stone-300'
+                }`}
+              >
+                {targetAchievedSummary.pct}%
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -1203,6 +1228,93 @@ const EmployeeTargetRow: React.FC<{
         </td>
       )}
     </tr>
+  );
+};
+
+// Owner's 2026-12-02 request: a single team-wide target, editable right from the Due/Achievements
+// header bar (not buried inside the Team Performance tab like the per-employee targets). Click the
+// number to edit it in place — same inline-save pattern as EmployeeTargetRow above, just rendered
+// as a pill instead of a table cell. A non-management/non-team-lead viewer (canEdit false) only
+// ever sees the plain read-only badge.
+const OverallTargetBadge: React.FC<{
+  target: number;
+  month: string;
+  canEdit: boolean;
+  onSave: (month: string, targetValue: number) => Promise<void>;
+}> = ({ target, month, canEdit, onSave }) => {
+  const [isEditing, setIsEditing] = useState(false);
+  const [draft, setDraft] = useState(String(target));
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!canEdit) {
+    return (
+      <span className="px-2.5 py-1 rounded-full bg-stone-900/50 border border-stone-700/50 text-stone-300">
+        Target: <span className="font-bold text-stone-100">{target.toLocaleString()}</span>
+      </span>
+    );
+  }
+
+  if (!isEditing) {
+    return (
+      <button
+        onClick={() => {
+          setDraft(String(target));
+          setError('');
+          setIsEditing(true);
+        }}
+        title="Click to edit this month's overall target"
+        className="px-2.5 py-1 rounded-full bg-stone-900/50 border border-stone-700/50 text-stone-300 hover:border-purple-500/50 transition-colors"
+      >
+        Target: <span className="font-bold text-stone-100">{target.toLocaleString()}</span>
+      </button>
+    );
+  }
+
+  const handleSave = async () => {
+    const value = Number(draft);
+    if (!draft || Number.isNaN(value) || value < 0) {
+      setError('Enter a target of 0 or more.');
+      return;
+    }
+    setError('');
+    setIsSaving(true);
+    try {
+      await onSave(`${month}-01`, value);
+      setIsEditing(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save this target.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-stone-900/50 border border-purple-500/50">
+      <span className="text-stone-400">Target:</span>
+      <input
+        type="number"
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') handleSave();
+          if (e.key === 'Escape') setIsEditing(false);
+        }}
+        className="w-20 px-1.5 py-0.5 rounded-md text-[11px] bg-stone-800/80 border border-stone-700/50 text-stone-100"
+      />
+      <button
+        onClick={handleSave}
+        disabled={isSaving}
+        className="px-2 py-0.5 rounded-md text-[11px] font-bold text-emerald-200 bg-emerald-900/40 hover:bg-emerald-800/60 disabled:opacity-50"
+      >
+        {isSaving ? '...' : 'Save'}
+      </button>
+      <button onClick={() => setIsEditing(false)} className="px-1.5 py-0.5 rounded-md text-stone-400 hover:text-stone-200">
+        <X className="w-3 h-3" />
+      </button>
+      {error && <span className="text-[11px] text-rose-400 ml-1">{error}</span>}
+    </span>
   );
 };
 

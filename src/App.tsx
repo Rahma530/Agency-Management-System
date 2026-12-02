@@ -121,6 +121,7 @@ import {
   ClientContractRecord,
   ClientRenewalPaymentRecord,
   RenewalEmployeeTargetRecord,
+  RenewalOverallTargetRecord,
   RenewalPaymentChannel,
   BriefAttachmentRecord,
   DailyLogAttachmentRecord,
@@ -739,6 +740,7 @@ export default function App() {
   const [clientContracts, setClientContracts] = useState<ClientContractRecord[]>([]);
   const [clientRenewalPayments, setClientRenewalPayments] = useState<ClientRenewalPaymentRecord[]>([]);
   const [renewalEmployeeTargets, setRenewalEmployeeTargets] = useState<RenewalEmployeeTargetRecord[]>([]);
+  const [renewalOverallTargets, setRenewalOverallTargets] = useState<RenewalOverallTargetRecord[]>([]);
   const [briefAttachments, setBriefAttachments] = useState<BriefAttachmentRecord[]>([]);
   const [dailyLogAttachments, setDailyLogAttachments] = useState<DailyLogAttachmentRecord[]>([]);
   const [platformConnections, setPlatformConnections] = useState<PlatformConnectionRecord[]>([]);
@@ -4221,6 +4223,17 @@ export default function App() {
             .select('*');
           if (!renewalTargetErr && renewalTargetData) {
             setRenewalEmployeeTargets(renewalTargetData as RenewalEmployeeTargetRecord[]);
+          }
+        }),
+        // renewal_overall_targets (owner's 2026-12-02 request): the single team-wide target shown
+        // next to "Achieved" on the Due/Achievements header bar, separate from the per-employee
+        // breakdown above.
+        runTask('renewal overall targets', async () => {
+          const { data: renewalOverallTargetData, error: renewalOverallTargetErr } = await supabase
+            .from('renewal_overall_targets')
+            .select('*');
+          if (!renewalOverallTargetErr && renewalOverallTargetData) {
+            setRenewalOverallTargets(renewalOverallTargetData as RenewalOverallTargetRecord[]);
           }
         }),
         // brief_attachments — RLS already scopes this to whatever briefs the caller can see
@@ -8083,6 +8096,43 @@ export default function App() {
     });
   };
 
+  // Owner's 2026-12-02 request: a single team-wide target shown/edited right next to "Achieved"
+  // on the Due/Achievements header bar — separate from the per-employee targets above. Same
+  // permission model (executive/head_of_technical/am_team_lead), enforced again server-side by
+  // upsert_renewal_overall_target.
+  const handleSetRenewalOverallTarget = async (month: string, targetValue: number) => {
+    if (!supabaseActive) {
+      showNotification('Setting a renewal target requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.rpc('upsert_renewal_overall_target', {
+      p_month: month,
+      p_target_value: targetValue,
+    });
+    if (error) {
+      console.error('upsert_renewal_overall_target error:', error);
+      throw error;
+    }
+
+    const normalizedMonth = `${month.slice(0, 7)}-01`;
+    setRenewalOverallTargets((prev) => {
+      const idx = prev.findIndex((t) => t.month === normalizedMonth);
+      const row: RenewalOverallTargetRecord = {
+        id: idx === -1 ? `rot-${Date.now().toString().slice(-6)}` : prev[idx].id,
+        month: normalizedMonth,
+        target_value: targetValue,
+        set_by: currentUser.id,
+        created_at: idx === -1 ? new Date().toISOString() : prev[idx].created_at,
+        updated_at: new Date().toISOString(),
+      };
+      if (idx === -1) return [...prev, row];
+      const next = prev.slice();
+      next[idx] = row;
+      return next;
+    });
+  };
+
   // Delete your own contract upload — removes both the Storage object and its metadata row.
   // ClientContractsPanel's onDelete is a fire-and-forget onClick, never awaited or caught — a
   // thrown error here would only surface as an unhandled promise rejection, so a real failure is
@@ -9815,12 +9865,14 @@ export default function App() {
                   clientRenewalPayments={clientRenewalPayments}
                   clientRenewalEventsByClientId={clientRenewalEventsByClientId}
                   renewalEmployeeTargets={renewalEmployeeTargets}
+                  renewalOverallTargets={renewalOverallTargets}
                   users={users}
                   currentUser={currentUser}
                   canManageTargets={['executive', 'head_of_technical', 'am_team_lead'].includes(currentUser.role)}
                   onRecordRenewalPayment={handleRecordRenewalPayment}
                   onAddRenewalInstallment={handleAddRenewalInstallment}
                   onSetEmployeeTarget={handleSetRenewalEmployeeTarget}
+                  onSetOverallTarget={handleSetRenewalOverallTarget}
                   onRecordUpsell={handleRecordRenewalUpsell}
                   onUpdateRenewalEvent={handleUpdateClientRenewalEvent}
                   onDeleteRenewalEvent={handleDeleteClientRenewalEvent}
