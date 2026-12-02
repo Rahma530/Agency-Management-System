@@ -516,6 +516,26 @@ export const MentorshipTrackerModule: React.FC<MentorshipTrackerModuleProps> = (
   // itself, so the stat cards above (Total Clients, Total Spent, Success Rate, etc.) keep
   // reflecting the whole buyer's book regardless of what's currently typed into the search box.
   const [overviewSearch, setOverviewSearch] = useState('');
+  // Owner's 2026-12-02 request: let whoever opens this screen pick Table (the original, every
+  // column visible, wide horizontal scroll) or Cards (one client per card, no horizontal scroll —
+  // same pattern already shipped on the Renewals page) — not an automatic breakpoint switch.
+  // Defaults to Cards on a narrow screen and Table otherwise, then remembers the explicit choice
+  // per-browser so it doesn't ask again next visit.
+  const [overviewViewMode, setOverviewViewMode] = useState<'table' | 'cards'>(() => {
+    if (typeof window === 'undefined') return 'table';
+    const saved = window.localStorage.getItem('mentorship_overview_view_mode');
+    if (saved === 'table' || saved === 'cards') return saved;
+    return window.innerWidth < 768 ? 'cards' : 'table';
+  });
+  const setOverviewViewModeAndRemember = (mode: 'table' | 'cards') => {
+    setOverviewViewMode(mode);
+    try {
+      window.localStorage.setItem('mentorship_overview_view_mode', mode);
+    } catch {
+      // Best-effort only (private browsing, storage disabled, etc.) — the choice just won't
+      // persist across visits; nothing to recover from.
+    }
+  };
   const filteredBuyerRows = useMemo(() => {
     const q = overviewSearch.trim().toLowerCase();
     if (!q) return buyerRows;
@@ -532,6 +552,188 @@ export const MentorshipTrackerModule: React.FC<MentorshipTrackerModuleProps> = (
     const successRate = successful + belowTarget > 0 ? successful / (successful + belowTarget) : 0;
     return { totalClients, totalSpent, totalSales, overallRoas, successRate };
   }, [buyerRows]);
+
+  // Shared between the Table row and the Cards layout below (owner's 2026-12-02 request) so the
+  // two never drift out of sync, and so none of this inline-editing logic (margin, per-platform
+  // Sales/Spend, ad-platform active toggle) has to be duplicated.
+  const renderMarginCell = (r: MentorshipSnapshotRow) => (
+    <>
+      {editingMarginClientId === r.client_id ? (
+        <div className="flex items-center gap-1.5">
+          <input
+            type="number"
+            min={0}
+            max={100}
+            autoFocus
+            value={marginInput}
+            onChange={(e) => setMarginInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleSaveMargin(r.client_id);
+              if (e.key === 'Escape') cancelEditingMargin();
+            }}
+            className="w-16 px-2 py-1 rounded-lg text-xs text-right focus:outline-none"
+            style={{ background: 'rgba(10, 10, 13, 0.8)', border: '1px solid var(--purple)', color: 'var(--white)' }}
+          />
+          <button
+            type="button"
+            onClick={() => handleSaveMargin(r.client_id)}
+            disabled={marginSaving}
+            className="p-1 rounded"
+            style={{ color: 'var(--success)' }}
+            title="Save"
+          >
+            <Check className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={cancelEditingMargin}
+            disabled={marginSaving}
+            className="p-1 rounded text-stone-400 hover:text-white"
+            title="Cancel"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : canEditMarginInline ? (
+        <button type="button" onClick={() => startEditingMargin(r.client_id, r.profit_margin_pct)} className="hover:underline">
+          {r.profit_margin_pct == null ? (
+            <span style={{ color: 'var(--warning)' }}>Not set</span>
+          ) : (
+            <span className="text-stone-300">{fmtPct(r.profit_margin_pct)}</span>
+          )}
+        </button>
+      ) : r.profit_margin_pct == null ? (
+        <span style={{ color: 'var(--warning)' }}>Not set</span>
+      ) : (
+        <span className="text-stone-300">{fmtPct(r.profit_margin_pct)}</span>
+      )}
+      {editingMarginClientId === r.client_id && marginError && (
+        <div className="text-[10px] mt-1" style={{ color: 'var(--roas-bad)' }}>{marginError}</div>
+      )}
+    </>
+  );
+
+  const renderStatusBadge = (r: MentorshipSnapshotRow) => {
+    const st = STATUS_TOKENS[r.status] || { bg: 'rgba(168,155,184,0.15)', ink: 'var(--grey)' };
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold" style={{ background: st.bg, color: st.ink }}>
+        {r.status}
+      </span>
+    );
+  };
+
+  const renderPlatformCell = (r: MentorshipSnapshotRow, p: string) => {
+    const breakdown = platformBreakdown[r.client_id] || {};
+    const pb = breakdown[p];
+    const active = Boolean(pb);
+    const isEditing = editingPlatformCell?.clientId === r.client_id && editingPlatformCell?.platform === p;
+    const isAdPlatform = (AD_PLATFORMS as readonly string[]).includes(p);
+    if (isAdPlatform) {
+      // Pure on/off marker — no Sales/Spend editor, ever. See AD_PLATFORMS comment above.
+      const toggling = adPlatformToggling === `${r.client_id}:${p}`;
+      const badge = (
+        <span
+          className={`inline-flex items-center justify-center w-4 h-4 rounded ${canEditMarginInline ? 'hover:opacity-80' : ''}`}
+          style={{
+            border: `1px solid ${active ? 'var(--success)' : 'var(--border-soft)'}`,
+            background: active ? 'rgba(74, 222, 128, 0.12)' : 'transparent',
+            opacity: toggling ? 0.5 : 1,
+          }}
+        >
+          {active && <Check className="w-3 h-3" style={{ color: 'var(--success)' }} />}
+        </span>
+      );
+      const activeTitle = active
+        ? `${PLATFORM_LABELS[p]}: active this month`
+        : `${PLATFORM_LABELS[p]}: not marked active this month`;
+      return canEditMarginInline ? (
+        <button
+          type="button"
+          onClick={() => toggleAdPlatform(r.client_id, p, active)}
+          disabled={toggling}
+          title={`${activeTitle} — click to ${active ? 'mark inactive' : 'mark active'}`}
+        >
+          {badge}
+        </button>
+      ) : (
+        <span title={activeTitle}>{badge}</span>
+      );
+    }
+    if (isEditing) {
+      return (
+        <div className="flex flex-col items-stretch gap-1 text-left" style={{ minWidth: '92px' }}>
+          <input
+            type="number"
+            autoFocus
+            placeholder="Sales"
+            value={platformAmounts.sales}
+            onChange={(e) => setPlatformAmounts((prev) => ({ ...prev, sales: e.target.value }))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleSavePlatform();
+              if (e.key === 'Escape') cancelEditingPlatform();
+            }}
+            className="w-full px-1.5 py-1 rounded-lg text-[11px] focus:outline-none"
+            style={{ background: 'rgba(10, 10, 13, 0.8)', border: '1px solid var(--purple)', color: 'var(--white)' }}
+          />
+          <input
+            type="number"
+            placeholder="Spend"
+            value={platformAmounts.spend}
+            onChange={(e) => setPlatformAmounts((prev) => ({ ...prev, spend: e.target.value }))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleSavePlatform();
+              if (e.key === 'Escape') cancelEditingPlatform();
+            }}
+            className="w-full px-1.5 py-1 rounded-lg text-[11px] focus:outline-none"
+            style={{ background: 'rgba(10, 10, 13, 0.8)', border: '1px solid var(--purple)', color: 'var(--white)' }}
+          />
+          <div className="flex items-center justify-center gap-1.5">
+            <button type="button" onClick={handleSavePlatform} disabled={platformSaving} className="p-1 rounded" style={{ color: 'var(--success)' }} title="Save">
+              <Check className="w-3.5 h-3.5" />
+            </button>
+            <button type="button" onClick={cancelEditingPlatform} disabled={platformSaving} className="p-1 rounded text-stone-400 hover:text-white" title="Cancel">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {platformError && <div className="text-[10px]" style={{ color: 'var(--roas-bad)' }}>{platformError}</div>}
+        </div>
+      );
+    }
+    const badge = (
+      <span
+        className="inline-flex items-center justify-center w-4 h-4 rounded hover:opacity-80"
+        style={{
+          border: `1px solid ${active ? 'var(--success)' : 'var(--border-soft)'}`,
+          background: active ? 'rgba(74, 222, 128, 0.12)' : 'transparent',
+        }}
+      >
+        {active && <Check className="w-3 h-3" style={{ color: 'var(--success)' }} />}
+      </span>
+    );
+    return canEditMarginInline ? (
+      <button
+        type="button"
+        onClick={() => startEditingPlatform(r.client_id, p, pb)}
+        title={
+          active
+            ? `${PLATFORM_LABELS[p]}: Sales ${fmtMoney(pb.sales)} · Spend ${fmtMoney(pb.spend)} — click to edit`
+            : `${PLATFORM_LABELS[p]}: no data logged this month — click to add`
+        }
+      >
+        {badge}
+      </button>
+    ) : (
+      <span
+        title={
+          active
+            ? `${PLATFORM_LABELS[p]}: Sales ${fmtMoney(pb.sales)} · Spend ${fmtMoney(pb.spend)}`
+            : `${PLATFORM_LABELS[p]}: no data logged this month`
+        }
+      >
+        {badge}
+      </span>
+    );
+  };
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
@@ -618,21 +820,122 @@ export const MentorshipTrackerModule: React.FC<MentorshipTrackerModuleProps> = (
                 <StatCard icon={<Target className="w-4 h-4" />} label="Success Rate" value={fmtPct(totals.successRate)} />
               </div>
 
-              <div className="relative mb-3 max-w-xs">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--text-lo)' }} />
-                <input
-                  type="text"
-                  value={overviewSearch}
-                  onChange={(e) => setOverviewSearch(e.target.value)}
-                  placeholder="Search client…"
-                  className="w-full pl-9 pr-3 py-1.5 rounded-xl text-xs bg-stone-900/80 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
-                />
+              <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
+                <div className="relative max-w-xs flex-1 min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: 'var(--text-lo)' }} />
+                  <input
+                    type="text"
+                    value={overviewSearch}
+                    onChange={(e) => setOverviewSearch(e.target.value)}
+                    placeholder="Search client…"
+                    className="w-full pl-9 pr-3 py-1.5 rounded-xl text-xs bg-stone-900/80 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+                {/* Owner's 2026-12-02 request: a manual Table/Cards toggle, not an automatic
+                    breakpoint switch — whoever has the screen open picks whichever suits them
+                    (19 columns scrolling sideways vs. one card per client, no horizontal scroll),
+                    and the choice is remembered on this browser for next time. */}
+                <div className="flex items-center rounded-lg border border-purple-900/40 overflow-hidden text-[11px] font-semibold shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setOverviewViewModeAndRemember('table')}
+                    className={`px-3 py-1.5 transition-colors ${
+                      overviewViewMode === 'table' ? 'bg-purple-600/30 text-white' : 'bg-stone-900/60 text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    Table
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOverviewViewModeAndRemember('cards')}
+                    className={`px-3 py-1.5 transition-colors ${
+                      overviewViewMode === 'cards' ? 'bg-purple-600/30 text-white' : 'bg-stone-900/60 text-stone-400 hover:text-stone-200'
+                    }`}
+                  >
+                    Cards
+                  </button>
+                </div>
               </div>
 
-              {/* 19 columns (13 metric columns + one per PLATFORMS entry) is far too much to fit
+              {overviewViewMode === 'cards' ? (
+                <div className="space-y-3">
+                  {filteredBuyerRows.map((r) => (
+                    <div key={r.client_id} className="rounded-[18px] p-4" style={cardStyle}>
+                      <div className="flex items-start justify-between gap-2 mb-3">
+                        <span className="font-bold text-white text-sm">{r.client_name}</span>
+                        {renderStatusBadge(r)}
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Margin</div>
+                          <div>{renderMarginCell(r)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Target ROAS</div>
+                          <div className="text-stone-300">{r.target_roas != null ? r.target_roas.toFixed(2) : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Current ROAS</div>
+                          <div className="text-stone-300">{r.current_roas != null ? r.current_roas.toFixed(2) : '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Required Growth</div>
+                          <div className="text-stone-300">{fmtPct(r.required_growth_pct)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Current Sales</div>
+                          <div className="text-stone-300">{fmtMoney(r.current_sales)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Current Spent</div>
+                          <div className="text-stone-300">{fmtMoney(r.current_spent)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Current Profit</div>
+                          <div className="text-stone-300">{fmtMoney(r.current_profit)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Profit Growth</div>
+                          <div className="text-stone-300">{fmtPct(r.profit_growth_pct)}</div>
+                        </div>
+                        <div className="col-span-2 grid grid-cols-3 gap-x-3">
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Avg 3M Sales</div>
+                            <div className="text-stone-400">{fmtMoney(r.avg_3m_sales)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Avg 3M Spent</div>
+                            <div className="text-stone-400">{fmtMoney(r.avg_3m_spent)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] uppercase tracking-wide" style={{ color: 'var(--text-lo)' }}>Avg 3M Profit</div>
+                            <div className="text-stone-400">{fmtMoney(r.avg_3m_profit)}</div>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 mt-3 pt-3 border-t border-purple-900/20 overflow-x-auto">
+                        {PLATFORMS.map((p) => (
+                          <div key={`${r.client_id}-${p}-card`} className="flex flex-col items-center gap-1 shrink-0 min-w-[48px]">
+                            <span className="text-[9px] uppercase tracking-wide whitespace-nowrap" style={{ color: 'var(--text-lo)' }}>
+                              {PLATFORM_LABELS[p]}
+                            </span>
+                            {renderPlatformCell(r, p)}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {filteredBuyerRows.length === 0 && (
+                    <div className="py-6 text-center text-xs rounded-[18px]" style={{ ...cardStyle, color: 'var(--text-lo)' }}>
+                      No clients match "{overviewSearch}".
+                    </div>
+                  )}
+                </div>
+              ) : (
+              /* 19 columns (13 metric columns + one per PLATFORMS entry) is far too much to fit
                   a 360px phone no matter what — w-full with no floor just crams them down to
                   unreadable slivers instead of actually scrolling. min-w-[1800px] keeps every
-                  column a legible width and lets the overflow-x-auto wrapper above do its job. */}
+                  column a legible width and lets the overflow-x-auto wrapper above do its job. */
               <div className="overflow-x-auto rounded-[20px]" style={cardStyle}>
                 <table className="w-full min-w-[1800px] text-left border-collapse">
                   <thead>
@@ -668,236 +971,36 @@ export const MentorshipTrackerModule: React.FC<MentorshipTrackerModuleProps> = (
                         </td>
                       </tr>
                     )}
-                    {filteredBuyerRows.map((r) => {
-                      const st = STATUS_TOKENS[r.status] || { bg: 'rgba(168,155,184,0.15)', ink: 'var(--grey)' };
-                      const breakdown = platformBreakdown[r.client_id] || {};
-                      return (
-                        <tr key={r.client_id}>
-                          <td className="py-3.5 px-4 font-semibold text-white">{r.client_name}</td>
-                          <td className="py-3.5 px-4 text-right">
-                            {editingMarginClientId === r.client_id ? (
-                              <div className="flex items-center justify-end gap-1.5">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  autoFocus
-                                  value={marginInput}
-                                  onChange={(e) => setMarginInput(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') handleSaveMargin(r.client_id);
-                                    if (e.key === 'Escape') cancelEditingMargin();
-                                  }}
-                                  className="w-16 px-2 py-1 rounded-lg text-xs text-right focus:outline-none"
-                                  style={{ background: 'rgba(10, 10, 13, 0.8)', border: '1px solid var(--purple)', color: 'var(--white)' }}
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleSaveMargin(r.client_id)}
-                                  disabled={marginSaving}
-                                  className="p-1 rounded"
-                                  style={{ color: 'var(--success)' }}
-                                  title="Save"
-                                >
-                                  <Check className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={cancelEditingMargin}
-                                  disabled={marginSaving}
-                                  className="p-1 rounded text-stone-400 hover:text-white"
-                                  title="Cancel"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ) : canEditMarginInline ? (
-                              <button
-                                type="button"
-                                onClick={() => startEditingMargin(r.client_id, r.profit_margin_pct)}
-                                className="hover:underline"
-                              >
-                                {r.profit_margin_pct == null ? (
-                                  <span style={{ color: 'var(--warning)' }}>Not set</span>
-                                ) : (
-                                  <span className="text-stone-300">{fmtPct(r.profit_margin_pct)}</span>
-                                )}
-                              </button>
-                            ) : r.profit_margin_pct == null ? (
-                              <span style={{ color: 'var(--warning)' }}>Not set</span>
-                            ) : (
-                              <span className="text-stone-300">{fmtPct(r.profit_margin_pct)}</span>
-                            )}
-                            {editingMarginClientId === r.client_id && marginError && (
-                              <div className="text-[10px] mt-1" style={{ color: 'var(--roas-bad)' }}>{marginError}</div>
-                            )}
+                    {filteredBuyerRows.map((r) => (
+                      <tr key={r.client_id}>
+                        <td className="py-3.5 px-4 font-semibold text-white">{r.client_name}</td>
+                        <td className="py-3.5 px-4 text-right">{renderMarginCell(r)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.avg_3m_sales)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.avg_3m_spent)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.avg_3m_profit)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.current_sales)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.current_spent)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.current_profit)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">
+                          {r.current_roas != null ? r.current_roas.toFixed(2) : '—'}
+                        </td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtPct(r.required_growth_pct)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">{fmtPct(r.profit_growth_pct)}</td>
+                        <td className="py-3.5 px-4 text-right text-stone-300">
+                          {r.target_roas != null ? r.target_roas.toFixed(2) : '—'}
+                        </td>
+                        <td className="py-3.5 px-4">{renderStatusBadge(r)}</td>
+                        {PLATFORMS.map((p) => (
+                          <td key={`${r.client_id}-${p}`} className="py-3.5 px-4 text-center">
+                            {renderPlatformCell(r, p)}
                           </td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.avg_3m_sales)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.avg_3m_spent)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.avg_3m_profit)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.current_sales)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.current_spent)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtMoney(r.current_profit)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">
-                            {r.current_roas != null ? r.current_roas.toFixed(2) : '—'}
-                          </td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtPct(r.required_growth_pct)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">{fmtPct(r.profit_growth_pct)}</td>
-                          <td className="py-3.5 px-4 text-right text-stone-300">
-                            {r.target_roas != null ? r.target_roas.toFixed(2) : '—'}
-                          </td>
-                          <td className="py-3.5 px-4">
-                            <span
-                              className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
-                              style={{ background: st.bg, color: st.ink }}
-                            >
-                              {r.status}
-                            </span>
-                          </td>
-                          {PLATFORMS.map((p) => {
-                            const pb = breakdown[p];
-                            const active = Boolean(pb);
-                            const isEditing =
-                              editingPlatformCell?.clientId === r.client_id && editingPlatformCell?.platform === p;
-                            const isAdPlatform = (AD_PLATFORMS as readonly string[]).includes(p);
-                            if (isAdPlatform) {
-                              // Pure on/off marker — no Sales/Spend editor, ever. See AD_PLATFORMS
-                              // comment above.
-                              const toggling = adPlatformToggling === `${r.client_id}:${p}`;
-                              const badge = (
-                                <span
-                                  className={`inline-flex items-center justify-center w-4 h-4 rounded ${canEditMarginInline ? 'hover:opacity-80' : ''}`}
-                                  style={{
-                                    border: `1px solid ${active ? 'var(--success)' : 'var(--border-soft)'}`,
-                                    background: active ? 'rgba(74, 222, 128, 0.12)' : 'transparent',
-                                    opacity: toggling ? 0.5 : 1,
-                                  }}
-                                >
-                                  {active && <Check className="w-3 h-3" style={{ color: 'var(--success)' }} />}
-                                </span>
-                              );
-                              const activeTitle = active
-                                ? `${PLATFORM_LABELS[p]}: active this month`
-                                : `${PLATFORM_LABELS[p]}: not marked active this month`;
-                              return (
-                                <td key={`${r.client_id}-${p}`} className="py-3.5 px-4 text-center">
-                                  {canEditMarginInline ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleAdPlatform(r.client_id, p, active)}
-                                      disabled={toggling}
-                                      title={`${activeTitle} — click to ${active ? 'mark inactive' : 'mark active'}`}
-                                    >
-                                      {badge}
-                                    </button>
-                                  ) : (
-                                    <span title={activeTitle}>{badge}</span>
-                                  )}
-                                </td>
-                              );
-                            }
-                            return (
-                              <td key={`${r.client_id}-${p}`} className="py-3.5 px-4 text-center">
-                                {isEditing ? (
-                                  <div
-                                    className="flex flex-col items-stretch gap-1 text-left"
-                                    style={{ minWidth: '92px' }}
-                                  >
-                                    <input
-                                      type="number"
-                                      autoFocus
-                                      placeholder="Sales"
-                                      value={platformAmounts.sales}
-                                      onChange={(e) => setPlatformAmounts((prev) => ({ ...prev, sales: e.target.value }))}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') handleSavePlatform();
-                                        if (e.key === 'Escape') cancelEditingPlatform();
-                                      }}
-                                      className="w-full px-1.5 py-1 rounded-lg text-[11px] focus:outline-none"
-                                      style={{ background: 'rgba(10, 10, 13, 0.8)', border: '1px solid var(--purple)', color: 'var(--white)' }}
-                                    />
-                                    <input
-                                      type="number"
-                                      placeholder="Spend"
-                                      value={platformAmounts.spend}
-                                      onChange={(e) => setPlatformAmounts((prev) => ({ ...prev, spend: e.target.value }))}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') handleSavePlatform();
-                                        if (e.key === 'Escape') cancelEditingPlatform();
-                                      }}
-                                      className="w-full px-1.5 py-1 rounded-lg text-[11px] focus:outline-none"
-                                      style={{ background: 'rgba(10, 10, 13, 0.8)', border: '1px solid var(--purple)', color: 'var(--white)' }}
-                                    />
-                                    <div className="flex items-center justify-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={handleSavePlatform}
-                                        disabled={platformSaving}
-                                        className="p-1 rounded"
-                                        style={{ color: 'var(--success)' }}
-                                        title="Save"
-                                      >
-                                        <Check className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={cancelEditingPlatform}
-                                        disabled={platformSaving}
-                                        className="p-1 rounded text-stone-400 hover:text-white"
-                                        title="Cancel"
-                                      >
-                                        <X className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                    {platformError && (
-                                      <div className="text-[10px]" style={{ color: 'var(--roas-bad)' }}>{platformError}</div>
-                                    )}
-                                  </div>
-                                ) : canEditMarginInline ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditingPlatform(r.client_id, p, pb)}
-                                    title={
-                                      active
-                                        ? `${PLATFORM_LABELS[p]}: Sales ${fmtMoney(pb.sales)} · Spend ${fmtMoney(pb.spend)} — click to edit`
-                                        : `${PLATFORM_LABELS[p]}: no data logged this month — click to add`
-                                    }
-                                  >
-                                    <span
-                                      className="inline-flex items-center justify-center w-4 h-4 rounded hover:opacity-80"
-                                      style={{
-                                        border: `1px solid ${active ? 'var(--success)' : 'var(--border-soft)'}`,
-                                        background: active ? 'rgba(74, 222, 128, 0.12)' : 'transparent',
-                                      }}
-                                    >
-                                      {active && <Check className="w-3 h-3" style={{ color: 'var(--success)' }} />}
-                                    </span>
-                                  </button>
-                                ) : (
-                                  <span
-                                    className="inline-flex items-center justify-center w-4 h-4 rounded"
-                                    style={{
-                                      border: `1px solid ${active ? 'var(--success)' : 'var(--border-soft)'}`,
-                                      background: active ? 'rgba(74, 222, 128, 0.12)' : 'transparent',
-                                    }}
-                                    title={
-                                      active
-                                        ? `${PLATFORM_LABELS[p]}: Sales ${fmtMoney(pb.sales)} · Spend ${fmtMoney(pb.spend)}`
-                                        : `${PLATFORM_LABELS[p]}: no data logged this month`
-                                    }
-                                  >
-                                    {active && <Check className="w-3 h-3" style={{ color: 'var(--success)' }} />}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
+                        ))}
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
+              )}
             </>
           )}
         </>
