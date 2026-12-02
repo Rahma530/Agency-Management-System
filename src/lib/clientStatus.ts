@@ -85,8 +85,19 @@ const CLIENT_STATUS_SORT_ORDER: Record<ClientStatus, number> = {
   closed: 4,
 };
 
+// Defensive fallback (2026-12-02): if a row ever has a status value outside the 5 known
+// ones (e.g. stale data from before a lifecycle value was renamed), looking it up in
+// CLIENT_STATUS_SORT_ORDER returns undefined, and undefined - number is NaN. Array.sort
+// treats a NaN comparator result as "equal", which means that one row never gets moved out
+// of wherever it happened to already be in the pre-sort array — it can appear to sit
+// anywhere, including in the middle of a different status's block. Falling back to a number
+// past every real status (so it sorts last, deterministically) keeps the rest of the sort
+// honest instead of silently going unstable around that one row.
+const clientStatusSortOrder = (status: ClientStatus): number =>
+  CLIENT_STATUS_SORT_ORDER[status] ?? 99;
+
 export const compareByClientStatus = (a: ClientRecord, b: ClientRecord): number =>
-  CLIENT_STATUS_SORT_ORDER[a.status] - CLIENT_STATUS_SORT_ORDER[b.status];
+  clientStatusSortOrder(a.status) - clientStatusSortOrder(b.status);
 
 // 2026-11-02: the Client Portfolio table (AMQueue.tsx) now supports manual drag-and-drop
 // reordering on top of the automatic status sort above. sort_order is nullable — null means

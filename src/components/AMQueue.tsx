@@ -27,6 +27,7 @@ import {
   Merge,
   CalendarClock,
   PauseCircle,
+  ArrowUpDown,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -691,10 +692,25 @@ export const AMQueue: React.FC<AMQueueProps> = ({
         .slice()
         .sort((a, b) => {
           if (portfolioSortMode === 'date') {
-            // Newest join date first; clients with no start_date sink to the bottom rather
-            // than being treated as "oldest" (which new Date(null/'') would otherwise do).
-            const aTime = a.start_date ? new Date(a.start_date).getTime() : -Infinity;
-            const bTime = b.start_date ? new Date(b.start_date).getTime() : -Infinity;
+            // Owner's 2026-12-02 follow-up: "Newest First" wasn't actually surfacing the
+            // most-recently-joined client. Root cause — this used to sort by start_date,
+            // which is NOT the client's actual join moment: it's a plain editable field
+            // (EditClientModal, bulk upload) an AM can set to any date — backdated,
+            // corrected later, or left blank — so it doesn't reliably track "who joined
+            // most recently". created_at is set once by the database at the exact moment
+            // the client record is created and is never editable afterward, so it's the one
+            // field that always truly reflects "newest first". Falls back to start_date only
+            // for the rare legacy row with no created_at at all.
+            const aTime = a.created_at
+              ? new Date(a.created_at).getTime()
+              : a.start_date
+                ? new Date(a.start_date).getTime()
+                : -Infinity;
+            const bTime = b.created_at
+              ? new Date(b.created_at).getTime()
+              : b.start_date
+                ? new Date(b.start_date).getTime()
+                : -Infinity;
             return bTime - aTime;
           }
           if (portfolioSortMode === 'manual') return compareClientsForPortfolio(a, b);
@@ -1253,77 +1269,11 @@ export const AMQueue: React.FC<AMQueueProps> = ({
           borderColor: 'var(--border-medium)',
         }}
       >
-        <div className="p-4 border-b border-purple-900/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="p-4 border-b border-purple-900/30 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-purple-400" />
             <h3 className="text-sm font-bold" style={{ color: 'var(--ink)' }}>Client Portfolio</h3>
-            {/* List / Board toggle (2026-11-02) — Board groups the same clients into columns by
-                status (like ClickUp), on top of the List view's own drag-and-drop reorder. */}
-            <div className="flex items-center rounded-lg border border-purple-900/40 overflow-hidden text-[11px] font-semibold">
-              <button
-                type="button"
-                onClick={() => setPortfolioViewMode('list')}
-                className="px-2.5 py-1 transition-colors"
-                style={{
-                  background: portfolioViewMode === 'list' ? 'var(--purple-light)' : 'transparent',
-                  color: portfolioViewMode === 'list' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
-                }}
-              >
-                List
-              </button>
-              <button
-                type="button"
-                onClick={() => setPortfolioViewMode('board')}
-                className="px-2.5 py-1 transition-colors"
-                style={{
-                  background: portfolioViewMode === 'board' ? 'var(--purple-light)' : 'transparent',
-                  color: portfolioViewMode === 'board' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
-                }}
-              >
-                Board
-              </button>
-            </div>
-            {/* Sort-mode toggle (owner's 2026-12-02 request) — Newest First (by join date),
-                Status (onboarding/active/renewal/hold → closed last), or Manual (the original
-                drag-and-drop order). Choice persists per-browser; see portfolioSortMode above. */}
-            <div className="flex items-center rounded-lg border border-purple-900/40 overflow-hidden text-[11px] font-semibold">
-              <button
-                type="button"
-                onClick={() => setPortfolioSortModeAndRemember('date')}
-                className="px-2.5 py-1 transition-colors whitespace-nowrap"
-                style={{
-                  background: portfolioSortMode === 'date' ? 'var(--purple-light)' : 'transparent',
-                  color: portfolioSortMode === 'date' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
-                }}
-                title="Sort by join date, newest first"
-              >
-                Newest First
-              </button>
-              <button
-                type="button"
-                onClick={() => setPortfolioSortModeAndRemember('status')}
-                className="px-2.5 py-1 transition-colors whitespace-nowrap"
-                style={{
-                  background: portfolioSortMode === 'status' ? 'var(--purple-light)' : 'transparent',
-                  color: portfolioSortMode === 'status' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
-                }}
-                title="Sort by status: Onboarding/Active first, Closed last"
-              >
-                Status
-              </button>
-              <button
-                type="button"
-                onClick={() => setPortfolioSortModeAndRemember('manual')}
-                className="px-2.5 py-1 transition-colors whitespace-nowrap"
-                style={{
-                  background: portfolioSortMode === 'manual' ? 'var(--purple-light)' : 'transparent',
-                  color: portfolioSortMode === 'manual' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
-                }}
-                title="Drag and drop to set a custom order yourself"
-              >
-                Manual
-              </button>
-            </div>
           </div>
           <div className="flex items-center gap-3">
             {canShowMergeClients && selectedClientIds.size >= 2 && (
@@ -1392,6 +1342,98 @@ export const AMQueue: React.FC<AMQueueProps> = ({
               Showing <strong style={{ color: 'var(--ink)' }}>{displayedClients.length}</strong> clients
             </span>
           </div>
+        </div>
+
+        {/* View / Sort controls — on their own row, each labeled, so neither toggle gets
+            squeezed or truncated next to the title (owner's 2026-12-02 feedback: the previous
+            single-row layout made these hard to read, with "Manual" clipping to "Manu"). */}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--ink-soft)' }}>
+              View
+            </span>
+            {/* List / Board toggle (2026-11-02) — Board groups the same clients into columns by
+                status (like ClickUp), on top of the List view's own drag-and-drop reorder. */}
+            <div className="flex items-center rounded-lg border border-purple-900/40 overflow-hidden text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setPortfolioViewMode('list')}
+                className="px-3 py-1.5 transition-colors whitespace-nowrap"
+                style={{
+                  background: portfolioViewMode === 'list' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioViewMode === 'list' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+              >
+                List
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortfolioViewMode('board')}
+                className="px-3 py-1.5 transition-colors whitespace-nowrap"
+                style={{
+                  background: portfolioViewMode === 'board' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioViewMode === 'board' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+              >
+                Board
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span
+              className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--ink-soft)' }}
+            >
+              <ArrowUpDown className="w-3 h-3" />
+              Sort by
+            </span>
+            {/* Sort-mode toggle (owner's 2026-12-02 request) — Newest First (by date joined),
+                Status (onboarding/active/renewal/hold → closed last), or Manual (the original
+                drag-and-drop order). Choice persists per-browser; see portfolioSortMode above. */}
+            <div className="flex items-center rounded-lg border border-purple-900/40 overflow-hidden text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setPortfolioSortModeAndRemember('date')}
+                className="flex items-center gap-1.5 px-3 py-1.5 transition-colors whitespace-nowrap"
+                style={{
+                  background: portfolioSortMode === 'date' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioSortMode === 'date' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+                title="Sort by date joined, newest first"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                Newest First
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortfolioSortModeAndRemember('status')}
+                className="flex items-center gap-1.5 px-3 py-1.5 transition-colors whitespace-nowrap border-l border-purple-900/40"
+                style={{
+                  background: portfolioSortMode === 'status' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioSortMode === 'status' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+                title="Sort by status: Onboarding/Active first, Closed last"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Status
+              </button>
+              <button
+                type="button"
+                onClick={() => setPortfolioSortModeAndRemember('manual')}
+                className="flex items-center gap-1.5 px-3 py-1.5 transition-colors whitespace-nowrap border-l border-purple-900/40"
+                style={{
+                  background: portfolioSortMode === 'manual' ? 'var(--purple-light)' : 'transparent',
+                  color: portfolioSortMode === 'manual' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
+                }}
+                title="Drag and drop to set a custom order yourself"
+              >
+                <GripVertical className="w-3.5 h-3.5" />
+                Manual
+              </button>
+            </div>
+          </div>
+        </div>
         </div>
 
         {portfolioViewMode === 'board' ? (
