@@ -392,8 +392,21 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const employeeStats = useMemo(() => {
     const scopedIds = visibleAgentIds ? Array.from(visibleAgentIds) : agentOptions.map((u) => u.id);
     const achievedByEmployee = new Map<string, number>();
+    // Owner's 2026-12-02 fix: "Achieved" here used to be pinned to the current CALENDAR month
+    // (payment_date.slice(0,7) === month), while Due/Achievements already let the AM pick any
+    // date range (dueDateFrom/dueDateTo, owner's 2026-11-19 request). That mismatch meant every
+    // renewal from a previous month vanished from Team Performance/the quick Achieved summary
+    // the moment the calendar rolled over — even though it was still sitting right there in the
+    // Achievements tab. Now both use the exact same range (same empty-bound-means-unrestricted
+    // convention as dueClients below), so widening the date filter reveals the same renewals
+    // everywhere on this page, consistently.
     clientRenewalPayments
-      .filter((p) => p.payment_date.slice(0, 7) === month && (!visibleAgentIds || visibleAgentIds.has(p.recorded_by)))
+      .filter(
+        (p) =>
+          (!dueDateFrom || p.payment_date >= dueDateFrom) &&
+          (!dueDateTo || p.payment_date <= dueDateTo) &&
+          (!visibleAgentIds || visibleAgentIds.has(p.recorded_by))
+      )
       .forEach((p) => {
         achievedByEmployee.set(p.recorded_by, (achievedByEmployee.get(p.recorded_by) || 0) + p.amount_paid);
       });
@@ -426,7 +439,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     // Team Leads listed first (owner's request — e.g. Shahd, as team lead, should appear at the
     // top with a "(TL)" tag), everyone else keeps their existing relative order after that.
     return rows.sort((a, b) => Number(b.isTeamLead) - Number(a.isTeamLead));
-  }, [clientRenewalPayments, renewalEmployeeTargets, users, month, visibleAgentIds, agentOptions, agentFilter]);
+  }, [clientRenewalPayments, renewalEmployeeTargets, users, month, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
 
   // Quick Target/Achieved summary shown on the Due and Achievements tabs (not just buried inside
   // the separate Team Performance tab) — owner's 2026-11-19 request. Sums every employee this
@@ -902,7 +915,15 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           management/Team Lead (an am_agent never sees or can land on this tab). */}
       {activeSubTab === 'performance' && (isManagement || isTeamLead) && (
         <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-4 overflow-x-auto">
-          <h3 className="text-sm font-bold text-stone-200 mb-3">Team Performance This Month</h3>
+          <h3 className="text-sm font-bold text-stone-200">Team Performance</h3>
+          {/* "Achieved" below now follows the same AM-adjustable Due date range as the
+              Achievements/Due tabs (owner's 2026-12-02 fix — see employeeStats' own note), not a
+              hardcoded calendar month, so this line always says exactly which renewals are
+              counted — e.g. still showing last month's after the calendar rolls over, as long as
+              the date range above hasn't been narrowed back to just this month. */}
+          <p className="text-[11px] text-stone-500 mb-3">
+            Achieved for: {dueDateFrom || '…'} → {dueDateTo || '…'} (Target still compares to this calendar month)
+          </p>
           <table className="w-full text-sm min-w-[480px]">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60">
