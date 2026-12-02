@@ -692,15 +692,22 @@ export const AMQueue: React.FC<AMQueueProps> = ({
         .slice()
         .sort((a, b) => {
           if (portfolioSortMode === 'date') {
-            // Owner's 2026-12-02 follow-up: "Newest First" wasn't actually surfacing the
-            // most-recently-joined client. Root cause — this used to sort by start_date,
-            // which is NOT the client's actual join moment: it's a plain editable field
-            // (EditClientModal, bulk upload) an AM can set to any date — backdated,
-            // corrected later, or left blank — so it doesn't reliably track "who joined
-            // most recently". created_at is set once by the database at the exact moment
-            // the client record is created and is never editable afterward, so it's the one
-            // field that always truly reflects "newest first". Falls back to start_date only
-            // for the rare legacy row with no created_at at all.
+            // Owner's 2026-12-02 follow-up (round 2): a flat date sort mixed statuses
+            // together — a recently-joined client could sort above an older Active one just
+            // because it joined more recently, even though it's already Closed. She wants
+            // Closed clients to always stay at the bottom (and Onboarding/Active still on
+            // top) in EVERY sort mode, with "Newest First" only deciding the order WITHIN
+            // each status group, not overriding the grouping itself. So: status is always
+            // the primary key here too, exactly like 'status' mode below; only the
+            // secondary, same-status tie-break differs (newest join first, via created_at,
+            // instead of whatever order the rows happened to already be in).
+            const statusDiff = compareByClientStatus(a, b);
+            if (statusDiff !== 0) return statusDiff;
+            // Owner's 2026-12-02 (round 1): created_at — not start_date — is the one field
+            // that always truly reflects "who joined most recently", since start_date is a
+            // plain editable field (EditClientModal, bulk upload) an AM can backdate or
+            // leave blank. Falls back to start_date only for a legacy row with no
+            // created_at at all.
             const aTime = a.created_at
               ? new Date(a.created_at).getTime()
               : a.start_date
@@ -1400,7 +1407,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
                   background: portfolioSortMode === 'date' ? 'var(--purple-light)' : 'transparent',
                   color: portfolioSortMode === 'date' ? 'var(--ink-inverse, #fff)' : 'var(--ink-soft)',
                 }}
-                title="Sort by date joined, newest first"
+                title="Onboarding/Active first, Closed last — newest join date first within each"
               >
                 <Clock className="w-3.5 h-3.5" />
                 Newest First
