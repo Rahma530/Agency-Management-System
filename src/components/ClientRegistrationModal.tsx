@@ -890,7 +890,7 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
             </div>
           )}
 
-          <div className="pt-2 flex items-center justify-end gap-3">
+          <div className="pt-2 flex flex-wrap items-center justify-end gap-3">
             <button
               type="button"
               onClick={onClose}

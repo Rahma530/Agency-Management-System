@@ -401,7 +401,12 @@ export const BulkClientUploadModal: React.FC<BulkClientUploadModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" dir="ltr">
       <div
-        className="w-full max-w-2xl rounded-[20px] p-6 shadow-2xl relative overflow-hidden font-sans"
+        // max-h-[90vh] + overflow-y-auto added 2026-12-02 (owner's mobile-responsiveness audit):
+        // header + instructions + dropzone + the results table (itself capped at max-h-72) can
+        // together exceed a short phone's viewport height; without this the Upload/Cancel footer
+        // buttons would be pushed off-screen with no way to scroll down to them. Matches the same
+        // pattern already used by ClientRegistrationModal/EditClientModal.
+        className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-[20px] p-6 shadow-2xl relative font-sans"
         style={{ background: 'var(--gradient-card)', border: '1px solid var(--border-medium)' }}
       >
         <div className="flex items-center justify-between pb-4 mb-5 border-b" style={{ borderColor: 'var(--border-soft)' }}>
