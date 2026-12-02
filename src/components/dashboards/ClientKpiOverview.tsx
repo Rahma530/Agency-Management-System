@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Building2, DollarSign, HelpCircle, PauseCircle, TrendingDown, UserPlus, Users } from 'lucide-react';
+import { Ban, Building2, DollarSign, HelpCircle, PauseCircle, TrendingDown, UserPlus, Users } from 'lucide-react';
 import { ClientRecord } from '../../types/database';
 import { isCurrentlyActiveClient, isPausedClient } from '../../lib/clientStatus';
 import { ComparisonGranularity, resolveComparisonPeriods } from '../../lib/reportingEngine';
@@ -137,7 +137,7 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
       <StatTile
         label="Monthly Recurring Revenue"
         value={`${mrr.toLocaleString()} SAR`}
@@ -155,7 +155,18 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
         label="Total Clients"
         value={clients.length}
         icon={Users}
-        caption={`${statusCounts.closed} closed all-time`}
+        caption="All statuses, current snapshot"
+      />
+      {/* Owner's 2026-12-02 request: Closed used to only be a caption line inside Total Clients —
+          now its own card, same tile grid, visible to every role this component already renders
+          for (executive/head_of_technical, am_team_lead, am_agent — see DashboardHub.tsx/
+          TeamLeadDashboard.tsx, unchanged by this). */}
+      <StatTile
+        label="Closed Clients"
+        value={statusCounts.closed}
+        icon={Ban}
+        accent="var(--roas-bad)"
+        caption={`${clients.length > 0 ? Math.round((statusCounts.closed / clients.length) * 100) : 0}% of total, all-time`}
       />
       <div className="p-4 rounded-xl bg-stone-900/60 border border-stone-800">
         <div className="flex items-center justify-between text-stone-400 mb-1.5">
