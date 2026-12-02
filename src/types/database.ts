@@ -808,6 +808,17 @@ export interface RenewalEmployeeTargetRecord {
   updated_at: string;
 }
 
+// Owner's 2026-12-02 request: one team-wide target per month, shown/edited next to "Achieved" on
+// the Due/Achievements header bar — distinct from the per-employee targets above.
+export interface RenewalOverallTargetRecord {
+  id: string;
+  month: string; // first-of-month date, e.g. "2026-12-01"
+  target_value: number;
+  set_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 // 6d. brief_attachments — same shape as ClientContractRecord/TaskAttachmentRecord, one level up
 // (brief instead of client/task). RLS mirrors briefs_select_rls/briefs_update_rls exactly (see
 // 20261130000000_brief_attachments.sql) — who can see/edit the brief can see/edit its attachments.
