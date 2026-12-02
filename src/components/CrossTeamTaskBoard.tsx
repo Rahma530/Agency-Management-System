@@ -1080,6 +1080,14 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
   // newTaskTypeOther only applies when the selected row's is_other flag is set.
   const [newTaskType, setNewTaskType] = useState<string>('');
   const [newTaskTypeOther, setNewTaskTypeOther] = useState('');
+  // SEO team's 2026-12-02 request: picking a Task Type should auto-fill the Task Title with
+  // that type's name, since for most of their tasks the title just repeats the type anyway.
+  // They can still edit it or add more after — e.g. "SEO Technical Audit" → "SEO Technical
+  // Audit — homepage + category pages". This ref remembers what we last auto-filled so a
+  // SECOND Task Type pick can still refresh the title (switching type by mistake shouldn't
+  // leave the old type's name stuck), while never overwriting something the user actually
+  // typed themselves in between.
+  const lastAutoFilledTaskTypeTitleRef = useRef('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   // Create-modal failure banner — rendered inline at the top of the modal itself, since the
@@ -1314,6 +1322,21 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     [taskTypes, newTeam, newAssigneeRoles.join('|')]
   );
   const newSelectedTaskType = newTaskTypeOptions.find((t) => t.id === newTaskType);
+  // See lastAutoFilledTaskTypeTitleRef's own comment above for why this exists. Only touches
+  // the title when it's empty or still exactly what we last auto-filled — a title the user
+  // typed or edited themselves is never overwritten.
+  const handleSelectNewTaskType = (taskTypeId: string) => {
+    setNewTaskType(taskTypeId);
+    const picked = newTaskTypeOptions.find((t) => t.id === taskTypeId);
+    if (!picked) return;
+    setNewTitle((currentTitle) => {
+      if (currentTitle.trim() !== '' && currentTitle !== lastAutoFilledTaskTypeTitleRef.current) {
+        return currentTitle;
+      }
+      lastAutoFilledTaskTypeTitleRef.current = picked.label;
+      return picked.label;
+    });
+  };
   // Render-time mirror of the same check handleCreateSubmit already enforces (see that function's
   // own comment) — without this, the "(optional)" label below never changed even once a team
   // actually became mandatory, which is misleading: the submit-time block was already live, the
@@ -2059,6 +2082,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       setPendingRecovery(null);
       setAddSubtaskParent(null);
       setNewTitle('');
+      lastAutoFilledTaskTypeTitleRef.current = '';
       setNewDescription('');
       setNewEstimatedHours(8);
       setNewAssigneeIds([]);
@@ -2230,6 +2254,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     setCreateError(null);
     setAddSubtaskParent(parentTask);
     setNewTitle('');
+    lastAutoFilledTaskTypeTitleRef.current = '';
     setNewDescription('');
     setNewClientIds([parentTask.client_id]);
     setNewTeam(parentTask.team || 'SEO');
@@ -4495,7 +4520,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                       taskTypes={taskTypes}
                       scopeTeam={newTeam}
                       scopeRole={newAssigneeRole}
-                      onSelectType={setNewTaskType}
+                      onSelectType={handleSelectNewTaskType}
                       onCreateTaskType={onCreateTaskType}
                       onUpdateTaskType={onUpdateTaskType}
                     />
@@ -4504,7 +4529,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 <select
                   disabled={!!activeRecovery}
                   value={newTaskType}
-                  onChange={(e) => setNewTaskType(e.target.value)}
+                  onChange={(e) => handleSelectNewTaskType(e.target.value)}
                   className={`w-full px-3 py-2 rounded-xl text-xs bg-stone-900 border text-white focus:outline-none focus:border-purple-500 ${
                     newTaskTypeRequired && !newTaskType ? 'border-red-500/60' : 'border-stone-800'
                   }`}
