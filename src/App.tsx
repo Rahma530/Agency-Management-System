@@ -9705,6 +9705,8 @@ export default function App() {
               <div className="space-y-6">
                 <ClientRenewalsPage
                   clients={clients}
+                  clientContracts={clientContracts}
+                  onUploadClientContract={handleUploadClientContract}
                   clientRenewalPayments={clientRenewalPayments}
                   clientRenewalEventsByClientId={clientRenewalEventsByClientId}
                   renewalEmployeeTargets={renewalEmployeeTargets}
