@@ -178,6 +178,15 @@ interface ClientRenewalsPageProps {
       newContract?: File | null;
     }
   ) => Promise<void>;
+  // Owner's 2026-12-02 request: a further installment toward a renewal that's ALREADY been
+  // confirmed (via onRecordRenewalPayment's first call) must not register as its own brand-new
+  // renewal — it just adds to the amount paid on the current cycle. Deliberately narrower than
+  // onRecordRenewalPayment: no renewal value/duration/next-date/contract fields, since none of
+  // those change on an installment.
+  onAddRenewalInstallment: (
+    clientId: string,
+    input: { amountPaid: number; paymentChannel: RenewalPaymentChannel; transferScreenshot: File }
+  ) => Promise<void>;
   onSetEmployeeTarget: (employeeId: string, month: string, targetValue: number) => Promise<void>;
   onRecordUpsell: (
     clientId: string,
@@ -228,6 +237,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   currentUser,
   canManageTargets,
   onRecordRenewalPayment,
+  onAddRenewalInstallment,
   onSetEmployeeTarget,
   onRecordUpsell,
   onOpenNewClientEvent,
@@ -252,6 +262,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [renewalSearchOpen, setRenewalSearchOpen] = useState(false);
   const [upsellSearchOpen, setUpsellSearchOpen] = useState(false);
   const [paymentClientId, setPaymentClientId] = useState<string | null>(null);
+  // Separate from paymentClientId — "Add Payment" (an installment toward an already-confirmed
+  // renewal) opens a much smaller popover than "Record Payment" (starting/confirming a renewal),
+  // see onAddRenewalInstallment's own note on why these are two different actions.
+  const [installmentClientId, setInstallmentClientId] = useState<string | null>(null);
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
   const [historyClientId, setHistoryClientId] = useState<string | null>(null);
   const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
@@ -452,6 +466,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   }, [employeeStats]);
 
   const paymentClient = paymentClientId ? clients.find((c) => c.id === paymentClientId) : null;
+  const installmentClient = installmentClientId ? clients.find((c) => c.id === installmentClientId) : null;
   const upsellClient = upsellClientId ? clients.find((c) => c.id === upsellClientId) : null;
   const historyClient = historyClientId ? clients.find((c) => c.id === historyClientId) : null;
   const paymentHistoryClient = paymentHistoryClientId ? clients.find((c) => c.id === paymentHistoryClientId) : null;
@@ -516,6 +531,23 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           >
             Record Payment
           </button>
+          {/* Owner's 2026-12-02 request: a client paying in installments already has a confirmed
+              renewal (the first Record Payment call did that) — a second/third installment
+              toward that SAME deal belongs here, not as another "Record Payment" (which would
+              wrongly start a brand new renewal). Only offered once there's an existing payment to
+              add on top of. */}
+          {lastPayment && (
+            <button
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                setInstallmentClientId(client.id);
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-stone-200 bg-stone-800/60 hover:bg-stone-700/60 transition-colors whitespace-nowrap"
+            >
+              Add Payment
+            </button>
+          )}
           {/* Owner's 2026-12-01 request: edit/delete the latest logged payment directly from the
               row, instead of needing to open "Payment History" (via the Paid column) first. Only
               shown once a payment has actually been logged for this client — nothing to
@@ -997,6 +1029,18 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             }
             await onRecordRenewalPayment(paymentClient.id, input);
             setPaymentClientId(null);
+          }}
+        />
+      )}
+
+      {installmentClient && (
+        <AddInstallmentPopover
+          client={installmentClient}
+          anchor={popoverAnchor}
+          onClose={() => setInstallmentClientId(null)}
+          onSubmit={async (input) => {
+            await onAddRenewalInstallment(installmentClient.id, input);
+            setInstallmentClientId(null);
           }}
         />
       )}
@@ -1764,6 +1808,105 @@ const RecordPaymentPopover: React.FC<{
             {isSaving ? '...' : <><Upload className="w-3.5 h-3.5" /> Record Payment</>}
           </button>
         </div>
+    </AnchoredPopover>
+  );
+};
+
+// Owner's 2026-12-02 request: a much smaller form than RecordPaymentPopover — just the money and
+// proof of transfer, since an installment toward an ALREADY-confirmed renewal changes none of the
+// renewal value, duration, next renewal date, or contract (those were all set when the first
+// payment confirmed the cycle). record_renewal_installment (App.tsx's onAddRenewalInstallment)
+// enforces server-side that this only ever adds to the client's CURRENT confirmed cycle.
+const AddInstallmentPopover: React.FC<{
+  client: ClientRecord;
+  anchor: { x: number; y: number };
+  onClose: () => void;
+  onSubmit: (input: { amountPaid: number; paymentChannel: RenewalPaymentChannel; transferScreenshot: File }) => Promise<void>;
+}> = ({ client, anchor, onClose, onSubmit }) => {
+  const [amountPaid, setAmountPaid] = useState('');
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('masry');
+  const [screenshot, setScreenshot] = useState<File | null>(null);
+  const screenshotPreviewUrl = useMemo(() => (screenshot ? URL.createObjectURL(screenshot) : ''), [screenshot]);
+  useEffect(() => {
+    return () => {
+      if (screenshotPreviewUrl) URL.revokeObjectURL(screenshotPreviewUrl);
+    };
+  }, [screenshotPreviewUrl]);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async () => {
+    const paidNum = Number(amountPaid);
+    if (!amountPaid || Number.isNaN(paidNum) || paidNum <= 0) {
+      setError('Amount paid is required.');
+      return;
+    }
+    if (!screenshot) {
+      setError('A transfer screenshot is required.');
+      return;
+    }
+    setError('');
+    setIsSaving(true);
+    try {
+      await onSubmit({ amountPaid: paidNum, paymentChannel, transferScreenshot: screenshot });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong while adding this installment.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <AnchoredPopover anchor={anchor} width={320} title={`Add Payment — ${client.name}`} onClose={onClose}>
+      <p className="text-[11px] text-stone-500 -mt-1">
+        For an agreed installment toward the renewal already confirmed for this client — adds to "Remaining", doesn't start a new renewal.
+      </p>
+      <label className="block text-xs text-stone-400">
+        Amount Paid Now
+        <input
+          type="number"
+          value={amountPaid}
+          onChange={(e) => setAmountPaid(e.target.value)}
+          className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+        />
+      </label>
+      <label className="block text-xs text-stone-400">
+        Paid To
+        <select
+          value={paymentChannel}
+          onChange={(e) => setPaymentChannel(e.target.value as RenewalPaymentChannel)}
+          className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+        >
+          {(Object.keys(PAYMENT_CHANNEL_LABELS) as RenewalPaymentChannel[]).map((c) => (
+            <option key={c} value={c}>
+              {PAYMENT_CHANNEL_LABELS[c]}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="block text-xs text-stone-400">
+        Transfer Screenshot (required)
+        <input
+          type="file"
+          accept="image/*,application/pdf"
+          onChange={(e) => setScreenshot(e.target.files?.[0] || null)}
+          className="w-full mt-1 text-xs text-stone-300"
+        />
+      </label>
+      {screenshot && <InlineFilePreview url={screenshotPreviewUrl} mimeType={screenshot.type} alt="Transfer screenshot preview" size={72} />}
+      {error && <p className="text-xs text-rose-400">{error}</p>}
+      <div className="flex items-center justify-end gap-2 pt-2">
+        <button onClick={onClose} className="px-3 py-1.5 rounded-lg text-xs text-stone-300 bg-stone-800/60">
+          Cancel
+        </button>
+        <button
+          onClick={handleSubmit}
+          disabled={isSaving}
+          className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50 flex items-center gap-1.5"
+        >
+          {isSaving ? '...' : <><Upload className="w-3.5 h-3.5" /> Add Payment</>}
+        </button>
+      </div>
     </AnchoredPopover>
   );
 };
