@@ -6947,7 +6947,15 @@ export default function App() {
       }
       const newTask = result.tasks[0];
       idMap.set(sourceId, newTask.id);
-      setTasks((prev) => [newTask, ...prev]);
+      // Owner's 2026-12-02 report: Duplicate Task showed up TWICE in the board, but a page
+      // refresh (a real fetch) showed only one — meaning only one row ever existed in the
+      // database. This is the same race handleCreateTask already guards against just above:
+      // createTaskCopies's INSERT can trigger this client's own Realtime echo (applyTaskRealtimeChange)
+      // before markSelfWrite below has a chance to suppress it, so that echo can already have
+      // added this exact row to `tasks` by the time this line runs. Without the id check here,
+      // this would blindly prepend a SECOND entry with the same id instead of recognizing it's
+      // already there.
+      setTasks((prev) => (prev.some((t) => t.id === newTask.id) ? prev : [newTask, ...prev]));
       markSelfWrite('tasks');
     }
 
@@ -6995,7 +7003,8 @@ export default function App() {
       throw new Error(result.failures[0]?.message || `Unable to create an Edit subtask for "${task.title}".`);
     }
     const newTask = result.tasks[0];
-    setTasks((prev) => [newTask, ...prev]);
+    // Same same-row-twice race as handleDuplicateTask just above — see its own comment.
+    setTasks((prev) => (prev.some((t) => t.id === newTask.id) ? prev : [newTask, ...prev]));
     markSelfWrite('tasks');
     setTaskAssignees(await fetchTaskAssignees());
     markSelfWrite('task_assignees');
