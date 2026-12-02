@@ -28,6 +28,7 @@ import {
   CalendarClock,
   PauseCircle,
   ArrowUpDown,
+  X,
 } from 'lucide-react';
 import {
   ClientRecord,
@@ -69,6 +70,8 @@ import { matchesClientQuery } from '../lib/clientSearch';
 import { getClientServices, getDisplayableClientServices, SERVICE_LABELS, SERVICE_BADGE_COLORS } from '../lib/clientServices';
 import { CLIENT_STATUS_META, compareByClientStatus, compareClientsForPortfolio, isExternalClient } from '../lib/clientStatus';
 import { ClientCompanyId, CLIENT_COMPANY_OPTIONS, getClientCompanyLabel } from '../lib/clientCompany';
+import { DateRangeFilterState, defaultDateRangeFilterState, resolveDateRangeFilter } from '../lib/dateRangePresets';
+import { DateRangeFilterControl } from './DateRangeFilterControl';
 import {
   DndContext,
   PointerSensor,
@@ -647,6 +650,15 @@ export const AMQueue: React.FC<AMQueueProps> = ({
   // so tagging the existing portfolio (no automatic backfill — see the migration's own note on
   // why) is actually trackable to completion instead of an untracked one-off chore.
   const [companyFilter, setCompanyFilter] = useState<ClientCompanyId | 'all' | 'unassigned'>('all');
+  // Date Range filter (owner's 2026-12-02 request): lets her combine the Status filter above with
+  // a period, e.g. "Active clients" + "this month" or "Closed clients" + a custom range. null = no
+  // filter (default, unchanged behavior). Reuses the same shared control/preset resolver as
+  // CrossTeamTaskBoard's Date filter, same null-means-off convention.
+  const [dateRangeFilter, setDateRangeFilter] = useState<DateRangeFilterState | null>(null);
+  const resolvedPortfolioDateRange = useMemo(
+    () => (dateRangeFilter ? resolveDateRangeFilter(dateRangeFilter) : null),
+    [dateRangeFilter]
+  );
   // Inline quick-status dropdown (Client Portfolio table, Status column) — ClientStatusQuickMenu
   // above owns its own open/closed state per row now (2026-11-03, portal fix); this just tracks
   // which row currently has a status-change request in flight. Same permission rule as
@@ -687,6 +699,16 @@ export const AMQueue: React.FC<AMQueueProps> = ({
         // "Renewals Due Soon" card filter — same renewal_date-within-7-days set as that card's
         // own count.
         .filter((c) => !showRenewalSoonOnly || renewalSoonClientIds.has(c.id))
+        // Date Range filter — which date field is "the" relevant one depends on the client's
+        // status, same convention ClientKpiOverview's Client Onboarding section already uses for
+        // its own Closed/New Clients tiles: a Closed client is placed by churned_at (when it
+        // actually closed), every other status by start_date (when it joined) — churned_at means
+        // nothing for a client that's still active, and vice versa.
+        .filter((c) => {
+          if (!resolvedPortfolioDateRange) return true;
+          const relevantDate = c.status === 'closed' ? c.churned_at : c.start_date;
+          return !!relevantDate && relevantDate >= resolvedPortfolioDateRange.start && relevantDate <= resolvedPortfolioDateRange.end;
+        })
         // Ordering depends on portfolioSortMode (owner's 2026-12-02 request — see its
         // declaration above for what each mode does):
         .slice()
@@ -736,6 +758,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
       isAMTeamLead,
       briefs,
       portfolioSortMode,
+      resolvedPortfolioDateRange,
     ]
   );
 
@@ -753,6 +776,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
     !showPendingBriefsOnly &&
     !showDocumentedBriefsOnly &&
     !showRenewalSoonOnly &&
+    !resolvedPortfolioDateRange &&
     !!onReorderClients;
 
   const reorderSensors = useSensors(
@@ -1335,6 +1359,30 @@ export const AMQueue: React.FC<AMQueueProps> = ({
                 );
               })}
             </select>
+            {/* Date Range filter (owner's 2026-12-02 request) — combine with the Status filter
+                above, e.g. Active + This Month, or Closed + a Custom Range. null/"Any Date" means
+                no filter, same default as before this existed. */}
+            {dateRangeFilter ? (
+              <div className="flex items-center gap-1">
+                <DateRangeFilterControl value={dateRangeFilter} onChange={setDateRangeFilter} />
+                <button
+                  type="button"
+                  onClick={() => setDateRangeFilter(null)}
+                  aria-label="Clear date filter"
+                  className="text-stone-500 hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setDateRangeFilter(defaultDateRangeFilterState())}
+                className="px-3 py-1.5 rounded-xl text-xs bg-[#120d1e] border border-purple-900/40 text-stone-400 hover:text-white hover:border-purple-400 whitespace-nowrap"
+              >
+                Any Date
+              </button>
+            )}
             <div className="relative w-full sm:w-64">
               <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
