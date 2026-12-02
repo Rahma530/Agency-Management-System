@@ -418,6 +418,15 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   const [churnReasonInput, setChurnReasonInput] = useState('');
   const [churnDateInput, setChurnDateInput] = useState(getLocalCalendarDate);
   const [churnValidationError, setChurnValidationError] = useState('');
+  // Owner's 2026-12-02 request: a lot of clients were closed before Closure Reason became a
+  // required field, so plenty of them have none recorded, with no way to go back and add it — this
+  // read-only display used to be the end of the story. Lets the reason be added/edited after the
+  // fact, separate from the Mark as Closed confirm form above (which still only runs once, at the
+  // moment of closing).
+  const [isEditingChurnReason, setIsEditingChurnReason] = useState(false);
+  const [churnReasonEditDraft, setChurnReasonEditDraft] = useState('');
+  const [isSavingChurnReason, setIsSavingChurnReason] = useState(false);
+  const [churnReasonEditError, setChurnReasonEditError] = useState('');
   // Hold (display label only — stored status value stays 'paused') duration mini-form, mirroring
   // the Closure form's shape exactly. See 20270212000000_client_hold_status_fields.sql.
   const [showHoldConfirm, setShowHoldConfirm] = useState(false);
@@ -2159,7 +2168,71 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                     </div>
                     <div>
                       <strong className="block mb-0.5">Closure Reason</strong>
-                      <span>{client.churn_reason || 'No reason recorded.'}</span>
+                      {isEditingChurnReason ? (
+                        <div className="space-y-1.5">
+                          <textarea
+                            value={churnReasonEditDraft}
+                            onChange={(e) => setChurnReasonEditDraft(e.target.value)}
+                            placeholder="e.g. Budget cuts, switched to in-house team..."
+                            rows={2}
+                            className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-black/30 border border-red-900/40 text-white outline-none focus:border-red-400"
+                          />
+                          {churnReasonEditError && <p className="text-xs text-red-300">{churnReasonEditError}</p>}
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              onClick={() => {
+                                setIsEditingChurnReason(false);
+                                setChurnReasonEditError('');
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-stone-300 bg-stone-800/40 hover:bg-stone-800/70 border border-stone-700/40"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              onClick={async () => {
+                                const trimmed = churnReasonEditDraft.trim();
+                                if (!trimmed) {
+                                  setChurnReasonEditError('Closure reason cannot be blank.');
+                                  return;
+                                }
+                                setChurnReasonEditError('');
+                                setIsSavingChurnReason(true);
+                                try {
+                                  await onUpdateClientDetails(client.id, { churn_reason: trimmed });
+                                  setIsEditingChurnReason(false);
+                                } catch (err) {
+                                  setChurnReasonEditError(
+                                    err instanceof Error ? err.message : 'Could not save this reason.'
+                                  );
+                                } finally {
+                                  setIsSavingChurnReason(false);
+                                }
+                              }}
+                              disabled={isSavingChurnReason}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-red-700 hover:bg-red-600 disabled:opacity-50"
+                            >
+                              {isSavingChurnReason ? '...' : 'Save'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start justify-between gap-2">
+                          <span>{client.churn_reason || 'No reason recorded.'}</span>
+                          {canManageLifecycle && onUpdateClientDetails && (
+                            <button
+                              onClick={() => {
+                                setChurnReasonEditDraft(client.churn_reason || '');
+                                setChurnReasonEditError('');
+                                setIsEditingChurnReason(true);
+                              }}
+                              title="Add or edit the closure reason"
+                              className="shrink-0 text-stone-400 hover:text-red-300"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div>
                       <strong className="block mb-0.5">Worked with KMS</strong>
