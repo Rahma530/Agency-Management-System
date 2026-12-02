@@ -126,11 +126,18 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
     const asOfPeriodEnd = clients.filter((client) => !!client.start_date && client.start_date <= end);
     const newInPeriod = asOfPeriodEnd.filter((client) => (client.start_date as string) >= start);
     const unknownJoinDate = clients.filter((client) => !client.start_date);
+    // Mirrors "New Clients" (onboarded inside the period) but for the other end of the lifecycle:
+    // clients actually closed (churned_at set) inside the selected period -- same churned_at field
+    // churnStats already uses above, so this stays consistent with the Churn Rate card's semantics.
+    const closedInPeriod = clients.filter(
+      (client) => client.status === 'closed' && !!client.churned_at && client.churned_at >= start && client.churned_at <= end
+    );
     return {
       totalAsOfEnd: asOfPeriodEnd.length,
       activeAsOfEnd: asOfPeriodEnd.filter(isCurrentlyActiveClient).length,
       holdAsOfEnd: asOfPeriodEnd.filter(isPausedClient).length,
       newInPeriod: newInPeriod.length,
+      closedInPeriod: closedInPeriod.length,
       unknownJoinDate: unknownJoinDate.length,
     };
   }, [clients, onboardingPeriod]);
@@ -245,7 +252,7 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
             )}
           </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <StatTile
             label="Total Clients"
             value={onboardingStats.totalAsOfEnd}
@@ -272,6 +279,16 @@ export const ClientKpiOverview: React.FC<{ clients: ClientRecord[] }> = ({ clien
             icon={UserPlus}
             accent="var(--purple-light)"
             caption={`Onboarded ${onboardingPeriod.start} → ${onboardingPeriod.end}`}
+          />
+          {/* Owner's 2026-12-02 follow-up: wants the Closed Clients card inside this date-range
+              section too, not just the snapshot grid above -- scoped to churned_at within the
+              selected period, same field/semantics the Churn Rate card above already uses. */}
+          <StatTile
+            label="Closed"
+            value={onboardingStats.closedInPeriod}
+            icon={Ban}
+            accent="var(--roas-bad)"
+            caption={`Closed ${onboardingPeriod.start} → ${onboardingPeriod.end}`}
           />
           <StatTile
             label="Unknown Join Date"
