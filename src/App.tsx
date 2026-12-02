@@ -7762,13 +7762,15 @@ export default function App() {
       throw rpcError;
     }
 
-    // Owner's 2026-12-02 fix: record_client_renewal_payment now returns jsonb (used to be a bare
-    // payment id text) — {payment_id, renewal_sequence, confirmed, event_id}. "confirmed" is true
-    // only once this cycle's running total has reached the renewal value (never on a partial/
-    // installment payment); when true the RPC also did what confirm_client_renewal used to be
-    // the only thing doing — flipped clients.status to 'active' (clearing AMQueue's Renewal Queue,
-    // which reads status === 'renewal') and inserted a client_renewal_events row — all inside the
-    // same DB transaction as the payment itself, so the two can never drift out of sync again.
+    // record_client_renewal_payment returns jsonb (used to be a bare payment id text) —
+    // {payment_id, renewal_sequence, confirmed, event_id}. Owner's 2026-12-02 call: "confirmed" is
+    // now always true — every Record Payment call (installments included) immediately does what
+    // confirm_client_renewal used to be the only thing doing: flips clients.status to 'active'
+    // (clearing AMQueue's Renewal Queue, which reads status === 'renewal') and inserts a
+    // client_renewal_events row, in the same DB transaction as the payment. This function is only
+    // for STARTING/confirming a renewal — a second payment toward the SAME already-confirmed
+    // cycle (an agreed installment plan) must go through handleAddRenewalInstallment below
+    // instead, or it would wrongly register as a brand new renewal with its own sequence.
     const result = (rpcResult as { payment_id: string; renewal_sequence: number; confirmed: boolean; event_id: string | null } | null) ?? null;
     const renewalSequence = result?.renewal_sequence ?? (clients.find((c) => c.id === clientId)?.renewal_history_count ?? 0) + 1;
     const confirmed = result?.confirmed ?? false;
@@ -7818,6 +7820,75 @@ export default function App() {
     } else {
       showNotification('Renewal payment recorded.');
     }
+  };
+
+  // Owner's 2026-12-02 request: a client who agreed to pay their renewal in installments still
+  // gets ONE confirmed renewal (handleRecordRenewalPayment above, called once for the first
+  // installment) — every FURTHER installment toward that same deal must land as another payment
+  // row under the SAME renewal_sequence (reducing "Remaining" in ClientRenewalsPage.tsx), not as
+  // a second brand-new confirmed renewal. record_renewal_installment (20270222000000) enforces
+  // this server-side: it only ever appends to the client's current renewal_history_count — no
+  // status/history/events touched here, that already happened on the first payment.
+  const handleAddRenewalInstallment = async (
+    clientId: string,
+    input: { amountPaid: number; paymentChannel: RenewalPaymentChannel; transferScreenshot: File }
+  ) => {
+    if (!supabaseActive) {
+      showNotification('Recording a renewal payment requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const paymentId = `rpay-${Date.now().toString().slice(-6)}`;
+    const screenshotPath = buildClientRenewalPaymentStoragePath(
+      clientId,
+      paymentId,
+      'screenshot',
+      input.transferScreenshot.name
+    );
+
+    const { error: screenshotUploadError } = await supabase.storage
+      .from('client-renewal-payments')
+      .upload(screenshotPath, input.transferScreenshot, { contentType: input.transferScreenshot.type });
+    if (screenshotUploadError) {
+      console.error('Supabase renewal-installment screenshot upload error:', screenshotUploadError);
+      throw screenshotUploadError;
+    }
+
+    const { data: rpcResult, error: rpcError } = await supabase.rpc('record_renewal_installment', {
+      p_client_id: clientId,
+      p_amount_paid: input.amountPaid,
+      p_payment_channel: input.paymentChannel,
+      p_transfer_screenshot_path: screenshotPath,
+    });
+    if (rpcError) {
+      console.error('record_renewal_installment error:', rpcError);
+      await supabase.storage.from('client-renewal-payments').remove([screenshotPath]);
+      throw rpcError;
+    }
+
+    const result = (rpcResult as { payment_id: string; renewal_sequence: number } | null) ?? null;
+    const existingForCycle = clientRenewalPayments
+      .filter((p) => p.client_id === clientId && p.renewal_sequence === result?.renewal_sequence)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+
+    const newPayment: ClientRenewalPaymentRecord = {
+      id: result?.payment_id || paymentId,
+      client_id: clientId,
+      renewal_sequence: result?.renewal_sequence ?? (clients.find((c) => c.id === clientId)?.renewal_history_count ?? 1),
+      // Carries the same renewal_value/duration the cycle was confirmed with — this call never
+      // changes either, it only adds to amount_paid for the cycle.
+      renewal_value: existingForCycle?.renewal_value ?? 0,
+      amount_paid: input.amountPaid,
+      payment_channel: input.paymentChannel,
+      payment_date: new Date().toISOString().slice(0, 10),
+      renewal_duration_months: existingForCycle?.renewal_duration_months ?? 1,
+      transfer_screenshot_path: screenshotPath,
+      new_contract_path: null,
+      recorded_by: currentUser.id,
+      created_at: new Date().toISOString(),
+    };
+    setClientRenewalPayments((prev) => [...prev, newPayment]);
+    showNotification('Installment payment added to this renewal.');
   };
 
   // Edit a confirmed renewal's two dates — delegates every permission/validation check to
@@ -9748,6 +9819,7 @@ export default function App() {
                   currentUser={currentUser}
                   canManageTargets={['executive', 'head_of_technical', 'am_team_lead'].includes(currentUser.role)}
                   onRecordRenewalPayment={handleRecordRenewalPayment}
+                  onAddRenewalInstallment={handleAddRenewalInstallment}
                   onSetEmployeeTarget={handleSetRenewalEmployeeTarget}
                   onRecordUpsell={handleRecordRenewalUpsell}
                   onUpdateRenewalEvent={handleUpdateClientRenewalEvent}
