@@ -7745,7 +7745,7 @@ export default function App() {
       }
     }
 
-    const { data: newPaymentId, error: rpcError } = await supabase.rpc('record_client_renewal_payment', {
+    const { data: rpcResult, error: rpcError } = await supabase.rpc('record_client_renewal_payment', {
       p_client_id: clientId,
       p_renewal_value: input.renewalValue,
       p_amount_paid: input.amountPaid,
@@ -7762,11 +7762,21 @@ export default function App() {
       throw rpcError;
     }
 
+    // Owner's 2026-12-02 fix: record_client_renewal_payment now returns jsonb (used to be a bare
+    // payment id text) — {payment_id, renewal_sequence, confirmed, event_id}. "confirmed" is true
+    // only once this cycle's running total has reached the renewal value (never on a partial/
+    // installment payment); when true the RPC also did what confirm_client_renewal used to be
+    // the only thing doing — flipped clients.status to 'active' (clearing AMQueue's Renewal Queue,
+    // which reads status === 'renewal') and inserted a client_renewal_events row — all inside the
+    // same DB transaction as the payment itself, so the two can never drift out of sync again.
+    const result = (rpcResult as { payment_id: string; renewal_sequence: number; confirmed: boolean; event_id: string | null } | null) ?? null;
+    const renewalSequence = result?.renewal_sequence ?? (clients.find((c) => c.id === clientId)?.renewal_history_count ?? 0) + 1;
+    const confirmed = result?.confirmed ?? false;
+
     const newPayment: ClientRenewalPaymentRecord = {
-      id: (newPaymentId as string) || paymentId,
+      id: result?.payment_id || paymentId,
       client_id: clientId,
-      renewal_sequence:
-        (clients.find((c) => c.id === clientId)?.renewal_history_count ?? 0) + 1,
+      renewal_sequence: renewalSequence,
       renewal_value: input.renewalValue,
       amount_paid: input.amountPaid,
       payment_channel: input.paymentChannel,
@@ -7778,12 +7788,36 @@ export default function App() {
       created_at: new Date().toISOString(),
     };
     setClientRenewalPayments((prev) => [...prev, newPayment]);
+
+    const priorClient = clients.find((c) => c.id === clientId);
     setClients((prev) =>
       prev.map((c) =>
-        c.id === clientId ? { ...c, renewal_value: input.renewalValue, renewal_date: input.nextRenewalDate } : c
+        c.id === clientId
+          ? {
+              ...c,
+              renewal_value: input.renewalValue,
+              renewal_date: input.nextRenewalDate,
+              ...(confirmed ? { status: 'active', renewal_history_count: renewalSequence } : {}),
+            }
+          : c
       )
     );
-    showNotification('Renewal payment recorded.');
+
+    if (confirmed && result?.event_id) {
+      const newEvent: ClientRenewalEventRecord = {
+        id: result.event_id,
+        client_id: clientId,
+        completed_target_date: priorClient?.renewal_date || input.nextRenewalDate,
+        actual_renewal_date: new Date().toISOString().slice(0, 10),
+        renewal_sequence: renewalSequence,
+        recorded_by: currentUser.id,
+        created_at: new Date().toISOString(),
+      };
+      setClientRenewalEvents((prev) => [...prev, newEvent]);
+      showNotification('Renewal payment recorded — cycle fully paid, renewal confirmed.');
+    } else {
+      showNotification('Renewal payment recorded.');
+    }
   };
 
   // Edit a confirmed renewal's two dates — delegates every permission/validation check to
