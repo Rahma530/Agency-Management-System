@@ -29,9 +29,10 @@
 // bg-purple-600/700 + text-white for buttons/badges — rather than one-off hex literals, so this
 // page needs no page-specific CSS to look right in both themes.
 
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, Clock, Pencil, Search, Trash2, Upload, Users as UsersIcon } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ChevronDown, Clock, FileSignature, Pencil, Search, Trash2, Upload, Users as UsersIcon } from 'lucide-react';
 import {
+  ClientContractRecord,
   ClientRecord,
   ClientRenewalEventRecord,
   ClientRenewalPaymentRecord,
@@ -42,10 +43,95 @@ import {
 } from '../types/database';
 import { getClientServices, getClientCustomServices, SERVICE_LABELS, CLIENT_SERVICE_OPTIONS } from '../lib/clientServices';
 import { splitClientServices } from '../lib/clientServices';
+import { supabase } from '../lib/supabase';
 
+// Same private-bucket + signed-URL pattern as ClientContractsPanel.tsx/TaskAttachmentList.tsx —
+// short-lived (5 min) signed URLs, never a permanent public link, fetched client-side for
+// whichever storage paths are currently on screen. Shared here by the Record Payment form's own
+// existing-contract preview and Payment History's screenshot/contract previews, rather than
+// copy-pasting the same useEffect three times.
+const SIGNED_URL_TTL_SECONDS = 300;
+function useSignedUrls(bucket: string, paths: (string | null | undefined)[]): Record<string, string> {
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  const key = paths.filter(Boolean).join(',');
+  useEffect(() => {
+    let cancelled = false;
+    const real = paths.filter((p): p is string => !!p);
+    if (real.length === 0) {
+      setUrls({});
+      return;
+    }
+    (async () => {
+      const entries = await Promise.all(
+        real.map(async (p) => {
+          const { data } = await supabase.storage.from(bucket).createSignedUrl(p, SIGNED_URL_TTL_SECONDS);
+          return [p, data?.signedUrl || ''] as const;
+        })
+      );
+      if (!cancelled) setUrls(Object.fromEntries(entries));
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bucket, key]);
+  return urls;
+}
+
+// A real inline preview, not just a "click to open elsewhere" link (owner's 2026-12-02 request
+// for the transfer screenshot specifically: "تظهر كصورة مش ملف لازم يتفتح"). Renders as an <img>
+// whenever the signed URL is ready and the file is (or might be — mimeType unknown yet, e.g. a
+// freshly-picked local File) an image; otherwise falls back to a plain download link, since a
+// contract is often a PDF/Word file this can't meaningfully preview inline.
+const InlineFilePreview: React.FC<{
+  url: string;
+  mimeType?: string;
+  alt: string;
+  size?: number;
+}> = ({ url, mimeType, alt, size = 64 }) => {
+  const [expanded, setExpanded] = useState(false);
+  const looksLikeImage = !mimeType || mimeType.startsWith('image/');
+  if (!url) {
+    return <div className="w-full h-16 rounded-lg bg-stone-900/60 border border-stone-800 animate-pulse" />;
+  }
+  if (!looksLikeImage) {
+    return (
+      <a href={url} target="_blank" rel="noreferrer" className="text-[11px] text-purple-300 underline hover:text-purple-200">
+        {alt} (open file)
+      </a>
+    );
+  }
+  return (
+    <>
+      <img
+        src={url}
+        alt={alt}
+        onClick={() => setExpanded(true)}
+        className="rounded-lg border border-stone-700/50 object-cover cursor-zoom-in hover:border-purple-500/60"
+        style={{ width: size, height: size }}
+      />
+      {expanded && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
+          onClick={() => setExpanded(false)}
+        >
+          <img src={url} alt={alt} className="max-w-full max-h-full rounded-lg shadow-2xl" />
+        </div>
+      )}
+    </>
+  );
+};
+
+// Order and labels per the owner's 2026-12-02 brief (object key order drives the dropdown's
+// option order — see the two <select> blocks below, both of which iterate Object.keys(...) in
+// declaration order, not alphabetically). 'masry' keeps its original DB value — see
+// RenewalPaymentChannel's own comment in types/database.ts — only its label is new.
 const PAYMENT_CHANNEL_LABELS: Record<RenewalPaymentChannel, string> = {
+  masry: 'Egyptian Bank Account',
+  al_mashreq: 'Al Mashreq Account',
+  western_union: 'Western Union',
+  saudi_bank: 'Saudi Account',
   mahdy: 'Mahdy',
-  masry: 'Masry',
   tabby: 'Tabby',
   tamara: 'Tamara',
   kesra: 'Kesra',
@@ -62,6 +148,14 @@ const CORE_SERVICE_FILTERS: ServiceType[] = ['seo', 'social_media', 'media_buyin
 
 interface ClientRenewalsPageProps {
   clients: ClientRecord[];
+  // Every client's real contract(s) from Client Dashboard (client_contracts table) — same array
+  // App.tsx already keeps in state and passes to ClientContractsPanel elsewhere. Owner's
+  // 2026-12-02 request: the AM Renewal screen's "Record Payment" contract field must be the SAME
+  // real contract, not a renewal-only copy — so this page reads from here to show it, and any
+  // fresh upload during Record Payment is written back here too (via onUploadClientContract)
+  // rather than only into client_renewal_payments.new_contract_path.
+  clientContracts: ClientContractRecord[];
+  onUploadClientContract: (clientId: string, file: File) => Promise<void>;
   clientRenewalPayments: ClientRenewalPaymentRecord[];
   // Every past confirmed renewal (confirm_client_renewal RPC), keyed by client_id — same map
   // App.tsx already builds and passes to ServiceBriefsRoutingView/ClientDashboard. Each client's
@@ -125,6 +219,8 @@ const lastDayOfThisMonth = () => {
 
 export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   clients,
+  clientContracts,
+  onUploadClientContract,
   clientRenewalPayments,
   clientRenewalEventsByClientId,
   renewalEmployeeTargets,
@@ -867,9 +963,17 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       {paymentClient && (
         <RecordPaymentPopover
           client={paymentClient}
+          existingContracts={clientContracts.filter((c) => c.client_id === paymentClient.id)}
           anchor={popoverAnchor}
           onClose={() => setPaymentClientId(null)}
           onSubmit={async (input) => {
+            // Owner's 2026-12-02 request: a freshly-uploaded contract during Record Payment must
+            // also land on Client Dashboard (client_contracts), not only inside this payment's own
+            // new_contract_path — dual-write so the "real contract" stays the single source of
+            // truth regardless of which screen it was uploaded from.
+            if (input.newContract) {
+              await onUploadClientContract(paymentClient.id, input.newContract);
+            }
             await onRecordRenewalPayment(paymentClient.id, input);
             setPaymentClientId(null);
           }}
@@ -1241,6 +1345,12 @@ const PaymentHistoryPopover: React.FC<{
 
   const sorted = payments.slice().sort((a, b) => b.created_at.localeCompare(a.created_at));
 
+  // Owner's 2026-12-02 request: the transfer screenshot (and any contract re-uploaded through a
+  // payment) must show as an actual picture here, not just a filename/"open" link — same signed-
+  // URL bucket (client-renewal-payments) handleRecordRenewalPayment already uploads both into.
+  const previewPaths = sorted.flatMap((p) => [p.transfer_screenshot_path, p.new_contract_path].filter(Boolean) as string[]);
+  const previewUrls = useSignedUrls('client-renewal-payments', previewPaths);
+
   return (
     <AnchoredPopover anchor={anchor} width={380} title={`Payment History — ${client.name}`} onClose={onClose}>
       {sorted.length === 0 ? (
@@ -1349,6 +1459,18 @@ const PaymentHistoryPopover: React.FC<{
                     {payment.amount_paid.toLocaleString()} / {payment.renewal_value.toLocaleString()} ·{' '}
                     {PAYMENT_CHANNEL_LABELS[payment.payment_channel]}
                   </span>
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <div className="flex flex-col items-center gap-0.5">
+                      <InlineFilePreview url={previewUrls[payment.transfer_screenshot_path] || ''} alt="Transfer screenshot" size={56} />
+                      <span className="text-[9px] text-stone-500">Transfer</span>
+                    </div>
+                    {payment.new_contract_path && (
+                      <div className="flex flex-col items-center gap-0.5">
+                        <InlineFilePreview url={previewUrls[payment.new_contract_path] || ''} alt="Contract" size={56} />
+                        <span className="text-[9px] text-stone-500">Contract</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -1395,6 +1517,10 @@ const PaymentHistoryPopover: React.FC<{
 
 const RecordPaymentPopover: React.FC<{
   client: ClientRecord;
+  // The client's real contract(s), straight from Client Dashboard (client_contracts) — owner's
+  // 2026-12-02 request: Record Payment's "Contract" field is no longer a cosmetic radio label,
+  // it is tied to whatever genuinely exists there, newest first.
+  existingContracts: ClientContractRecord[];
   anchor: { x: number; y: number };
   onClose: () => void;
   onSubmit: (input: {
@@ -1406,7 +1532,13 @@ const RecordPaymentPopover: React.FC<{
     nextRenewalDate: string;
     newContract?: File | null;
   }) => Promise<void>;
-}> = ({ client, anchor, onClose, onSubmit }) => {
+}> = ({ client, existingContracts, anchor, onClose, onSubmit }) => {
+  const latestContract = useMemo(
+    () => existingContracts.slice().sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))[0] ?? null,
+    [existingContracts]
+  );
+  const hasExistingContract = !!latestContract;
+  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
   // Pre-fill from the client's own contract_value first (the figure kept accurate via Edit
   // Client, not touched by this flow) rather than the last renewal_value — owner's 2026-12-01
   // request: renewal_value gets overwritten with whatever an AM typed at the last renewal, so
@@ -1423,7 +1555,19 @@ const RecordPaymentPopover: React.FC<{
   // explicit decision: the real date can slip from what duration-math would predict).
   const [nextRenewalDate, setNextRenewalDate] = useState('');
   const [screenshot, setScreenshot] = useState<File | null>(null);
-  const [contractChoice, setContractChoice] = useState<'keep' | 'new'>('keep');
+  // Local blob preview URL for the screenshot the AM just picked — nothing's uploaded yet, so no
+  // signed URL exists; revoked whenever a different file is picked or the popover unmounts, to
+  // avoid leaking object URLs.
+  const screenshotPreviewUrl = useMemo(() => (screenshot ? URL.createObjectURL(screenshot) : ''), [screenshot]);
+  useEffect(() => {
+    return () => {
+      if (screenshotPreviewUrl) URL.revokeObjectURL(screenshotPreviewUrl);
+    };
+  }, [screenshotPreviewUrl]);
+  // Owner's 2026-12-02 request: the contract is now mandatory, not just an optional "keep vs
+  // new" cosmetic choice — "Keep existing" is only a legitimate option when one genuinely
+  // exists; a client with no contract at all on file is forced into "new" with no way around it.
+  const [contractChoice, setContractChoice] = useState<'keep' | 'new'>(hasExistingContract ? 'keep' : 'new');
   const [newContract, setNewContract] = useState<File | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
@@ -1447,8 +1591,12 @@ const RecordPaymentPopover: React.FC<{
       setError('The next renewal date is required.');
       return;
     }
+    if (contractChoice === 'keep' && !hasExistingContract) {
+      setError('This client has no contract on file yet — please upload one.');
+      return;
+    }
     if (contractChoice === 'new' && !newContract) {
-      setError('Please choose a new contract file, or switch back to "Keep existing contract".');
+      setError(hasExistingContract ? 'Please choose a new contract file, or switch back to "Keep existing contract".' : 'A contract file is required — this client has none on file yet.');
       return;
     }
     setError('');
@@ -1541,27 +1689,36 @@ const RecordPaymentPopover: React.FC<{
             className="w-full mt-1 text-xs text-stone-300"
           />
         </label>
+        {screenshot && (
+          <InlineFilePreview url={screenshotPreviewUrl} mimeType={screenshot.type} alt="Transfer screenshot preview" size={72} />
+        )}
 
         <div>
-          <p className="text-xs text-stone-400 mb-1">Contract</p>
-          <div className="flex items-center gap-4 text-xs text-stone-300">
-            <label className="flex items-center gap-1.5">
-              <input
-                type="radio"
-                checked={contractChoice === 'keep'}
-                onChange={() => setContractChoice('keep')}
-              />
-              Keep existing contract
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input
-                type="radio"
-                checked={contractChoice === 'new'}
-                onChange={() => setContractChoice('new')}
-              />
-              Upload a new contract
-            </label>
-          </div>
+          <p className="text-xs text-stone-400 mb-1 flex items-center gap-1">
+            <FileSignature className="w-3.5 h-3.5" /> Contract (required)
+          </p>
+          {hasExistingContract ? (
+            <div className="flex items-center gap-4 text-xs text-stone-300">
+              <label className="flex items-center gap-1.5">
+                <input type="radio" checked={contractChoice === 'keep'} onChange={() => setContractChoice('keep')} />
+                Keep existing contract
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input type="radio" checked={contractChoice === 'new'} onChange={() => setContractChoice('new')} />
+                Upload a new contract
+              </label>
+            </div>
+          ) : (
+            <p className="text-[11px] text-amber-400/90">
+              No contract is on file for this client yet on Client Dashboard — upload one below; it will be saved there too.
+            </p>
+          )}
+          {contractChoice === 'keep' && latestContract && (
+            <div className="mt-2 flex items-center gap-2">
+              <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={56} />
+              <span className="text-[11px] text-stone-400">{latestContract.filename}</span>
+            </div>
+          )}
           {contractChoice === 'new' && (
             <input
               type="file"

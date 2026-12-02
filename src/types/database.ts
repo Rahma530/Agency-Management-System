@@ -764,7 +764,20 @@ export interface ClientRenewalEventRecord {
 // cycle (see 20270113000000_client_renewal_payments.sql). "Paid so far"/"remaining" for a
 // client's open cycle are always derived by summing these rows for that client's current
 // renewal_sequence (clients.renewal_history_count + 1) — never a separately stored number.
-export type RenewalPaymentChannel = 'mahdy' | 'masry' | 'tabby' | 'tamara' | 'kesra';
+// Owner's 2026-12-02 request added 3 new channels (al_mashreq/western_union/saudi_bank) to the
+// original 5 — see the CHECK constraint widened in 20270218000000_renewal_payment_channels_extended.sql.
+// 'masry' keeps its original DB value (existing rows untouched) even though the owner now wants
+// it displayed as "Egyptian Bank Account" (PAYMENT_CHANNEL_LABELS in ClientRenewalsPage.tsx) —
+// only the label changed, not the stored value.
+export type RenewalPaymentChannel =
+  | 'masry'
+  | 'al_mashreq'
+  | 'western_union'
+  | 'saudi_bank'
+  | 'mahdy'
+  | 'tabby'
+  | 'tamara'
+  | 'kesra';
 
 export interface ClientRenewalPaymentRecord {
   id: string;
