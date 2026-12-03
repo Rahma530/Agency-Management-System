@@ -39,6 +39,10 @@
 
 begin;
 
+-- The existing function returns void; Postgres refuses a bare CREATE OR REPLACE across a return
+-- type change (42P13), so the old signature has to be dropped first.
+drop function if exists public.delete_client_renewal_event(text);
+
 create or replace function public.delete_client_renewal_event(p_event_id text)
 returns jsonb
 language plpgsql
