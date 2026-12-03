@@ -40,6 +40,7 @@ import {
   RenewalOverallTargetRecord,
   RenewalPaymentChannel,
   ServiceType,
+  UpsellServiceOption,
   UserRecord,
 } from '../types/database';
 import { getClientServices, getClientCustomServices, SERVICE_LABELS, CLIENT_SERVICE_OPTIONS } from '../lib/clientServices';
@@ -225,6 +226,14 @@ interface ClientRenewalsPageProps {
     }
   ) => Promise<void>;
   onDeleteRenewalPayment: (paymentId: string) => Promise<void>;
+  // upsell_service_options (2026-12-03) — a small admin-managed catalog of extra Upsell labels
+  // beyond the closed ServiceType enum (e.g. "Moderation"); see
+  // 20270217000000_upsell_service_catalog.sql. Adding one is open to every role that can reach
+  // the Upsell popover (am_agent included — they register most Upsells day to day); removing
+  // one is restricted server-side to executive/head_of_technical/am_team_lead.
+  upsellServiceOptions: UpsellServiceOption[];
+  onAddUpsellServiceOption: (label: string) => Promise<void>;
+  onDeleteUpsellServiceOption: (optionId: string) => Promise<void>;
 }
 
 const currentMonthKey = () => new Date().toISOString().slice(0, 7); // "2026-11"
@@ -263,6 +272,9 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   onDeleteRenewalEvent,
   onUpdateRenewalPayment,
   onDeleteRenewalPayment,
+  upsellServiceOptions,
+  onAddUpsellServiceOption,
+  onDeleteUpsellServiceOption,
 }) => {
   const isManagement = currentUser.role === 'executive' || currentUser.role === 'head_of_technical';
   const isTeamLead = currentUser.role === 'am_team_lead';
@@ -1286,6 +1298,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             await onRecordUpsell(upsellClient.id, patch);
             setUpsellClientId(null);
           }}
+          catalogOptions={upsellServiceOptions}
+          canDeleteCatalogOption={isManagement || isTeamLead}
+          onAddCatalogOption={onAddUpsellServiceOption}
+          onDeleteCatalogOption={onDeleteUpsellServiceOption}
         />
       )}
     </div>
@@ -2647,20 +2663,42 @@ const AddInstallmentPopover: React.FC<{
   );
 };
 
+// Value prefix used ONLY inside this popover's own <select> to tell a catalog entry
+// (upsell_service_options — free-text label, e.g. "Moderation") apart from a real ServiceType
+// value in the same dropdown; stripped back off before it ever reaches splitClientServices. A
+// catalog label can never collide with this since ServiceType values never contain ':'.
+const CUSTOM_OPTION_PREFIX = 'custom:';
+
 const UpsellPopover: React.FC<{
   client: ClientRecord;
   anchor: { x: number; y: number };
   onClose: () => void;
   onSubmit: (patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }) => Promise<void>;
-}> = ({ client, anchor, onClose, onSubmit }) => {
+  // upsell_service_options (2026-12-03) — see the prop comment on ClientRenewalsPageProps.
+  // Adding is open to everyone who can reach this popover; only removing is restricted.
+  catalogOptions: UpsellServiceOption[];
+  canDeleteCatalogOption: boolean;
+  onAddCatalogOption: (label: string) => Promise<void>;
+  onDeleteCatalogOption: (optionId: string) => Promise<void>;
+}> = ({ client, anchor, onClose, onSubmit, catalogOptions, canDeleteCatalogOption, onAddCatalogOption, onDeleteCatalogOption }) => {
   const existingServices = getClientServices(client);
   const existingCustom = getClientCustomServices(client);
-  const [serviceToAdd, setServiceToAdd] = useState<ServiceType | ''>('');
+  const existingCustomLower = existingCustom.map((s) => s.toLowerCase());
+  const [serviceToAdd, setServiceToAdd] = useState<string>('');
   const [newRenewalValue, setNewRenewalValue] = useState(
     client.renewal_value != null ? String(client.renewal_value) : client.contract_value != null ? String(client.contract_value) : ''
   );
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
+  // Add-new-catalog-option mini-form — open to every role that reaches this popover (am_agent
+  // included). Only the per-option "×" remove button below is gated by canDeleteCatalogOption.
+  const [newOptionLabel, setNewOptionLabel] = useState('');
+  const [isAddingOption, setIsAddingOption] = useState(false);
+  const [optionError, setOptionError] = useState('');
+
+  const availableCatalogOptions = catalogOptions.filter(
+    (opt) => !existingCustomLower.includes(opt.label.trim().toLowerCase())
+  );
 
   const handleSubmit = async () => {
     if (!serviceToAdd) {
@@ -2670,10 +2708,12 @@ const UpsellPopover: React.FC<{
     setError('');
     setIsSaving(true);
     try {
+      const isCatalogChoice = serviceToAdd.startsWith(CUSTOM_OPTION_PREFIX);
+      const valueToAdd = isCatalogChoice ? serviceToAdd.slice(CUSTOM_OPTION_PREFIX.length) : serviceToAdd;
       const { services, other_services } = splitClientServices([
         ...existingServices,
         ...existingCustom,
-        serviceToAdd,
+        valueToAdd,
       ]);
       await onSubmit({
         services,
@@ -2687,13 +2727,31 @@ const UpsellPopover: React.FC<{
     }
   };
 
+  const handleAddOption = async () => {
+    const label = newOptionLabel.trim();
+    if (!label) {
+      setOptionError('Type a service name first.');
+      return;
+    }
+    setOptionError('');
+    setIsAddingOption(true);
+    try {
+      await onAddCatalogOption(label);
+      setNewOptionLabel('');
+    } catch (err) {
+      setOptionError(err instanceof Error ? err.message : 'Could not add this service option.');
+    } finally {
+      setIsAddingOption(false);
+    }
+  };
+
   return (
     <AnchoredPopover anchor={anchor} width={340} title={`Upsell — ${client.name}`} onClose={onClose}>
         <label className="block text-xs text-stone-400">
           Add Service
           <select
             value={serviceToAdd}
-            onChange={(e) => setServiceToAdd(e.target.value as ServiceType | '')}
+            onChange={(e) => setServiceToAdd(e.target.value)}
             className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
           >
             <option value="">Select a service...</option>
@@ -2704,8 +2762,60 @@ const UpsellPopover: React.FC<{
                 {opt.label}
               </option>
             ))}
+            {availableCatalogOptions.map((opt) => (
+              <option key={opt.id} value={`${CUSTOM_OPTION_PREFIX}${opt.label}`}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         </label>
+
+        {/* upsell_service_options catalog management — add a new Upsell-only service label (like
+            "Moderation") right here, so this never needs a code change/deploy again. Adding is
+            open to every role that can open this popover (am_agent included — they're the one
+            registering most Upsells day to day); only REMOVING an option is kept to
+            executive/head_of_technical/am_team_lead, both here and server-side. */}
+        <div className="pt-1 space-y-1.5 border-t border-stone-800/60">
+          <span className="text-[11px] text-stone-500">Add a new service option (appears for everyone above)</span>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={newOptionLabel}
+              onChange={(e) => setNewOptionLabel(e.target.value)}
+              placeholder="e.g. Moderation"
+              className="flex-1 px-2 py-1 rounded-lg text-xs bg-stone-900/60 border border-stone-700/50 text-stone-200"
+            />
+            <button
+              onClick={handleAddOption}
+              disabled={isAddingOption}
+              className="px-2.5 py-1 rounded-lg text-xs font-bold text-white bg-stone-700 hover:bg-stone-600 disabled:opacity-50 shrink-0"
+            >
+              {isAddingOption ? '...' : 'Add'}
+            </button>
+          </div>
+          {catalogOptions.length > 0 && (
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              {catalogOptions.map((opt) => (
+                <span
+                  key={opt.id}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] bg-stone-800/70 text-stone-400"
+                >
+                  {opt.label}
+                  {canDeleteCatalogOption && (
+                    <button
+                      onClick={() => onDeleteCatalogOption(opt.id)}
+                      title={`Remove "${opt.label}" from the catalog`}
+                      className="hover:text-rose-400"
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+          {optionError && <p className="text-xs text-rose-400">{optionError}</p>}
+        </div>
 
         <label className="block text-xs text-stone-400">
           New Renewal Value (optional — updates what this renewal is worth)

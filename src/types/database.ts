@@ -800,6 +800,21 @@ export interface ClientRenewalPaymentRecord {
   created_at: string;
 }
 
+// upsell_service_options — 2026-12-03, see 20270217000000_upsell_service_catalog.sql. A small
+// admin-managed catalog of extra labels the AM Renewal screen's Upsell "Add Service" dropdown
+// can offer beyond the closed ServiceType enum (e.g. "Moderation") — added to a client's package
+// as free text in other_services (the same lane any other custom service already uses), never
+// widening ServiceType itself. Anyone who can open the AM Renewal page can see this list; only
+// executive/head_of_technical/am_team_lead can add/remove an option (via
+// add_upsell_service_option/delete_upsell_service_option), so extending it never needs a code
+// change/deploy going forward.
+export interface UpsellServiceOption {
+  id: string;
+  label: string;
+  created_by: string | null;
+  created_at: string;
+}
+
 // renewal_employee_targets — one row per employee per month, set by that employee's manager or
 // team lead (never by the employee themselves). "Achieved" is never stored: the Renewals page
 // derives it by summing client_renewal_payments.amount_paid for that employee/month. See
