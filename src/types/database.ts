@@ -830,6 +830,18 @@ export interface UpsellServiceOption {
   created_at: string;
 }
 
+// service_team_sizes (2026-12-03) — each ServiceType's Team Size weight (how many extra employees
+// that service adds on top of the fixed 4-person base — see renewalTeamSizes.ts), now editable
+// from the AM Renewal page's Team Performance tab instead of hardcoded. Same visibility as the
+// Team Size column itself (am_agent included); only executive/head_of_technical/am_team_lead can
+// write, via set_service_team_size.
+export interface ServiceTeamSizeRecord {
+  service_type: ServiceType;
+  headcount: number;
+  updated_by: string | null;
+  updated_at: string;
+}
+
 // renewal_employee_targets — one row per employee per month, set by that employee's manager or
 // team lead (never by the employee themselves). "Achieved" is never stored: the Renewals page
 // derives it by summing client_renewal_payments.amount_paid for that employee/month. See

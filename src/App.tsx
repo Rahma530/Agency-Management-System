@@ -121,6 +121,7 @@ import {
   ClientContractRecord,
   ClientRenewalPaymentRecord,
   UpsellServiceOption,
+  ServiceTeamSizeRecord,
   RenewalEmployeeTargetRecord,
   RenewalOverallTargetRecord,
   RenewalPaymentChannel,
@@ -768,6 +769,9 @@ export default function App() {
   // upsell_service_options (2026-12-03) — admin-managed catalog of extra Upsell labels beyond
   // ServiceType (e.g. "Moderation"); see 20270217000000_upsell_service_catalog.sql.
   const [upsellServiceOptions, setUpsellServiceOptions] = useState<UpsellServiceOption[]>([]);
+  // service_team_sizes (2026-12-03) — each ServiceType's Team Size weight, now editable from the
+  // AM Renewal page's Team Performance tab instead of hardcoded in renewalTeamSizes.ts.
+  const [serviceTeamSizes, setServiceTeamSizes] = useState<ServiceTeamSizeRecord[]>([]);
   const [renewalEmployeeTargets, setRenewalEmployeeTargets] = useState<RenewalEmployeeTargetRecord[]>([]);
   const [renewalOverallTargets, setRenewalOverallTargets] = useState<RenewalOverallTargetRecord[]>([]);
   const [briefAttachments, setBriefAttachments] = useState<BriefAttachmentRecord[]>([]);
@@ -4305,6 +4309,16 @@ export default function App() {
             .select('*');
           if (!upsellOptionErr && upsellOptionData) {
             setUpsellServiceOptions(upsellOptionData as UpsellServiceOption[]);
+          }
+        }),
+        // service_team_sizes (2026-12-03) — RLS-scoped the same way as the Team Size column
+        // itself (service_team_sizes_select_rls).
+        runTask('service team sizes', async () => {
+          const { data: teamSizeData, error: teamSizeErr } = await supabase
+            .from('service_team_sizes')
+            .select('*');
+          if (!teamSizeErr && teamSizeData) {
+            setServiceTeamSizes(teamSizeData as ServiceTeamSizeRecord[]);
           }
         }),
         // renewal_overall_targets (owner's 2026-12-02 request): the single team-wide target shown
@@ -8348,6 +8362,43 @@ export default function App() {
     showNotification('Service option removed.');
   };
 
+  // service_team_sizes (2026-12-03) — lets the AM Renewal page's Team Performance tab edit each
+  // ServiceType's Team Size weight directly, instead of only through a code change to
+  // renewalTeamSizes.ts. Restricted server-side (set_service_team_size's own role check) to
+  // executive/head_of_technical/am_team_lead — same roles that already manage targets on this
+  // tab — this is just the optimistic local update.
+  const handleSetServiceTeamSize = async (serviceType: ServiceType, headcount: number) => {
+    if (!supabaseActive) {
+      showNotification('Editing Team Size requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.rpc('set_service_team_size', {
+      p_service_type: serviceType,
+      p_headcount: headcount,
+    });
+    if (error) {
+      console.error('set_service_team_size error:', error);
+      throw error;
+    }
+
+    setServiceTeamSizes((prev) => {
+      const existing = prev.find((row) => row.service_type === serviceType);
+      if (existing) {
+        return prev.map((row) =>
+          row.service_type === serviceType
+            ? { ...row, headcount, updated_by: currentUser.id, updated_at: new Date().toISOString() }
+            : row
+        );
+      }
+      return [
+        ...prev,
+        { service_type: serviceType, headcount, updated_by: currentUser.id, updated_at: new Date().toISOString() },
+      ];
+    });
+    showNotification('Team Size updated.');
+  };
+
   // Client Renewals page, employee panel: only a manager/team lead may call this (enforced
   // server-side too — upsert_renewal_employee_target checks users.manager_id itself). month is
   // passed as any date within the target month; the RPC normalizes it to the 1st.
@@ -10171,6 +10222,8 @@ export default function App() {
                   upsellServiceOptions={upsellServiceOptions}
                   onAddUpsellServiceOption={handleAddUpsellServiceOption}
                   onDeleteUpsellServiceOption={handleDeleteUpsellServiceOption}
+                  serviceTeamSizes={serviceTeamSizes}
+                  onSetServiceTeamSize={handleSetServiceTeamSize}
                   onOpenNewClientEvent={
                     canRegisterClients
                       ? () => {

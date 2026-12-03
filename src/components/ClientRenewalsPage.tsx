@@ -39,6 +39,7 @@ import {
   RenewalEmployeeTargetRecord,
   RenewalOverallTargetRecord,
   RenewalPaymentChannel,
+  ServiceTeamSizeRecord,
   ServiceType,
   UpsellServiceOption,
   UserRecord,
@@ -47,6 +48,22 @@ import { getClientServices, getClientCustomServices, SERVICE_LABELS, CLIENT_SERV
 import { splitClientServices } from '../lib/clientServices';
 import { supabase } from '../lib/supabase';
 import { getClientCompanyLabel, CLIENT_COMPANY_OPTIONS, ClientCompanyId } from '../lib/clientCompany';
+import { getRenewalTeamSize as getRenewalTeamSizeSafe } from '../lib/renewalTeamSizes';
+
+// Every ServiceType that participates in the Team Size formula at all (i.e. every one of them —
+// a service missing a row just means +0, same as branding/graphic_design/moderation today).
+// Drives the fixed row order of the new "Team Size per Service" editor below, independent of
+// whatever order service_team_sizes rows happen to come back from the DB in.
+const TEAM_SIZE_EDITABLE_SERVICES: ServiceType[] = [
+  'seo',
+  'social_media',
+  'media_buying',
+  'creation',
+  'interface',
+  'branding',
+  'graphic_design',
+  'moderation',
+];
 
 // Same private-bucket + signed-URL pattern as ClientContractsPanel.tsx/TaskAttachmentList.tsx —
 // short-lived (5 min) signed URLs, never a permanent public link, fetched client-side for
@@ -234,6 +251,13 @@ interface ClientRenewalsPageProps {
   upsellServiceOptions: UpsellServiceOption[];
   onAddUpsellServiceOption: (label: string) => Promise<void>;
   onDeleteUpsellServiceOption: (optionId: string) => Promise<void>;
+  // service_team_sizes (2026-12-03) — each ServiceType's Team Size weight (renewalTeamSizes.ts),
+  // now editable from this page's Team Performance tab instead of hardcoded. Visible to everyone
+  // who sees the Team Size column (am_agent included, read-only for them); editing is gated here
+  // the same as Team Performance's own targets (isManagement || isTeamLead) and enforced again
+  // server-side by set_service_team_size's own role check.
+  serviceTeamSizes: ServiceTeamSizeRecord[];
+  onSetServiceTeamSize: (serviceType: ServiceType, headcount: number) => Promise<void>;
 }
 
 const currentMonthKey = () => new Date().toISOString().slice(0, 7); // "2026-11"
@@ -275,9 +299,25 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   upsellServiceOptions,
   onAddUpsellServiceOption,
   onDeleteUpsellServiceOption,
+  serviceTeamSizes,
+  onSetServiceTeamSize,
 }) => {
   const isManagement = currentUser.role === 'executive' || currentUser.role === 'head_of_technical';
   const isTeamLead = currentUser.role === 'am_team_lead';
+
+  // service_team_sizes rows as a lookup map for getRenewalTeamSizeSafe. Before the fetch resolves
+  // (serviceTeamSizes still empty on first render), pass undefined instead of an empty map so
+  // getRenewalTeamSize falls back to its own hardcoded DEFAULT_SERVICE_HEADCOUNT for that brief
+  // window — otherwise every row would flash "4" (every service momentarily reading as +0) until
+  // the fetch lands. Once rows exist, a ServiceType genuinely missing a row (e.g. a brand-new one
+  // added before its migration ran) does fall back to +0 for that one key only — every other,
+  // already-fetched number is unaffected.
+  const serviceTeamSizeMap = useMemo(() => {
+    if (serviceTeamSizes.length === 0) return undefined;
+    const map: Partial<Record<ServiceType, number>> = {};
+    for (const row of serviceTeamSizes) map[row.service_type] = row.headcount;
+    return map;
+  }, [serviceTeamSizes]);
 
   const [agentFilter, setAgentFilter] = useState<string>('');
   const [serviceFilter, setServiceFilter] = useState<ServiceType | ''>('');
@@ -1007,7 +1047,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     </td>
                     <td className="p-3.5 text-stone-300">
                       <span className="inline-flex items-center gap-1 text-xs">
-                        <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client)}
+                        <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client, serviceTeamSizeMap)}
                       </span>
                     </td>
                     <td className="p-3.5">{renderRowActions(client)}</td>
@@ -1062,7 +1102,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     )}
                   </div>
                   <span className="inline-flex items-center gap-1 text-[11px] text-stone-400 shrink-0">
-                    <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client)}
+                    <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client, serviceTeamSizeMap)}
                   </span>
                 </div>
 
@@ -1171,6 +1211,39 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                   </td>
                 </tr>
               )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Team Size per Service (2026-12-03) — the weight each ServiceType adds to the "number of
+          employees handling this client" column, now editable from here instead of only in
+          renewalTeamSizes.ts. Same visibility/edit gating as Team Performance above
+          (isManagement || isTeamLead); set_service_team_size enforces the same server-side. */}
+      {activeSubTab === 'performance' && (isManagement || isTeamLead) && (
+        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-4 overflow-x-auto mt-4">
+          <h3 className="text-sm font-bold text-stone-200">Team Size per Service</h3>
+          <p className="text-[11px] text-stone-500 mb-3">
+            How many extra employees each service adds, on top of the fixed base of 4 ("أساسيين") every client carries
+            regardless of their services.
+          </p>
+          <table className="w-full text-sm min-w-[360px]">
+            <thead>
+              <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60">
+                <th className="p-2.5">Service</th>
+                <th className="p-2.5">Added Team Size</th>
+                <th className="p-2.5">Edit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {TEAM_SIZE_EDITABLE_SERVICES.map((serviceType) => (
+                <ServiceTeamSizeRow
+                  key={serviceType}
+                  serviceType={serviceType}
+                  headcount={serviceTeamSizeMap?.[serviceType]}
+                  onSetServiceTeamSize={onSetServiceTeamSize}
+                />
+              ))}
             </tbody>
           </table>
         </div>
@@ -1308,10 +1381,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   );
 };
 
-// getRenewalTeamSize lives in its own module (renewalTeamSizes.ts); imported lazily here via a
-// thin wrapper purely to keep this file's top import list shorter — no behavior difference.
-import { getRenewalTeamSize as getRenewalTeamSizeSafe } from '../lib/renewalTeamSizes';
-
 const ClientSearchModal: React.FC<{
   title: string;
   clients: ClientRecord[];
@@ -1424,6 +1493,77 @@ const EmployeeTargetRow: React.FC<{
           {error && <p className="text-[11px] text-rose-400 mt-1 max-w-[200px]">{error}</p>}
         </td>
       )}
+    </tr>
+  );
+};
+
+// service_team_sizes (2026-12-03) — same inline-save pattern as EmployeeTargetRow above, for the
+// Team Size per Service editor. headcount arrives as undefined for one brief render (before
+// App.tsx's service_team_sizes fetch resolves) — the `touched` guard below means that later
+// arrival overwrites the draft exactly once, on first load, and never again after the person
+// starts typing (same non-goal as EmployeeTargetRow: a concurrent edit by someone else mid-type
+// is not handled, consistent with the rest of this page).
+const ServiceTeamSizeRow: React.FC<{
+  serviceType: ServiceType;
+  headcount: number | undefined;
+  onSetServiceTeamSize: (serviceType: ServiceType, headcount: number) => Promise<void>;
+}> = ({ serviceType, headcount, onSetServiceTeamSize }) => {
+  const [draft, setDraft] = useState(headcount != null ? String(headcount) : '');
+  const [touched, setTouched] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [justSaved, setJustSaved] = useState(false);
+
+  useEffect(() => {
+    if (!touched && headcount != null) setDraft(String(headcount));
+  }, [touched, headcount]);
+
+  const handleSave = async () => {
+    setJustSaved(false);
+    const value = Number(draft);
+    if (draft === '' || Number.isNaN(value) || value < 0) {
+      setError('Enter 0 or more.');
+      return;
+    }
+    setError('');
+    setIsSaving(true);
+    try {
+      await onSetServiceTeamSize(serviceType, value);
+      setJustSaved(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save this value.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <tr className="border-b border-stone-800/40">
+      <td className="p-2 text-stone-200">{SERVICE_LABELS[serviceType]}</td>
+      <td className="p-2 text-stone-300 font-mono">{headcount != null ? `+${headcount}` : '…'}</td>
+      <td className="p-2">
+        <div className="flex items-center gap-2">
+          <input
+            type="number"
+            value={draft}
+            onChange={(e) => {
+              setTouched(true);
+              setDraft(e.target.value);
+              setJustSaved(false);
+            }}
+            className="w-20 px-2 py-1 rounded-lg text-xs bg-stone-900/60 border border-stone-700/50 text-stone-200"
+          />
+          <button
+            onClick={handleSave}
+            disabled={isSaving}
+            className="px-2 py-1 rounded-lg text-[11px] font-bold text-emerald-200 bg-emerald-900/40 hover:bg-emerald-800/60 disabled:opacity-50"
+          >
+            {isSaving ? '...' : 'Save'}
+          </button>
+          {justSaved && !error && <span className="text-[11px] text-emerald-400">Saved ✓</span>}
+        </div>
+        {error && <p className="text-[11px] text-rose-400 mt-1 max-w-[180px]">{error}</p>}
+      </td>
     </tr>
   );
 };
