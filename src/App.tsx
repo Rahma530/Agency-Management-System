@@ -8070,6 +8070,13 @@ export default function App() {
   // clients.renewal_history_count as the highest renewal_sequence still remaining. Mirror that
   // exact recomputation locally (never a blind decrement) so it stays correct whether the deleted
   // row was the latest one or a gap in the middle.
+  // Reconciliation (2026-12-03, see 20270227000000_renewal_delete_reconciliation.sql): deleting a
+  // confirmed renewal now also deletes every client_renewal_payments row sharing that exact
+  // (client_id, renewal_sequence) on the server, in the same transaction — a renewal's event and
+  // its payment ledger can no longer drift apart (the root cause of a client that was legitimately
+  // achieved getting silently reclassified once ClientRenewalsPage.tsx's Achievements check was
+  // fixed to actually read renewal_history_count correctly). The RPC can't reach Storage itself,
+  // so it hands back the deleted payments' file paths for this call to clean up from Storage.
   const handleDeleteClientRenewalEvent = async (eventId: string) => {
     if (!supabaseActive) {
       showNotification('Deleting a renewal record requires a connected Supabase backend.', 'info');
@@ -8078,10 +8085,20 @@ export default function App() {
 
     const event = clientRenewalEvents.find((e) => e.id === eventId);
 
-    const { error } = await supabase.rpc('delete_client_renewal_event', { p_event_id: eventId });
+    const { data, error } = await supabase.rpc('delete_client_renewal_event', { p_event_id: eventId });
     if (error) {
       console.error('delete_client_renewal_event error:', error);
       throw error;
+    }
+
+    const removedPaymentPaths = ((data as { removed_payment_paths?: string[] } | null)?.removed_payment_paths) || [];
+    if (removedPaymentPaths.length > 0) {
+      const { error: storageError } = await supabase.storage.from('client-renewal-payments').remove(removedPaymentPaths);
+      if (storageError) {
+        // Non-fatal: the database rows are already gone (source of truth), a leftover Storage
+        // object is just unreferenced disk space, not a data-correctness problem.
+        console.warn('Could not remove Storage files for the deleted renewal payments:', storageError);
+      }
     }
 
     const remainingForClient = event
@@ -8093,6 +8110,9 @@ export default function App() {
     if (event) {
       setClients((prev) =>
         prev.map((c) => (c.id === event.client_id ? { ...c, renewal_history_count: newMaxSequence } : c))
+      );
+      setClientRenewalPayments((prev) =>
+        prev.filter((p) => !(p.client_id === event.client_id && p.renewal_sequence === event.renewal_sequence))
       );
     }
     showNotification('Renewal record deleted.');
@@ -8185,10 +8205,21 @@ export default function App() {
   };
 
   // Delete a logged payment — removes the uploaded Storage files first (screenshot + optional
-  // contract), then the metadata row itself via a direct delete relying on the new
-  // client_renewal_payments_delete_rls policy (no delete RPC exists for this table — same
-  // direct-delete pattern as handleDeleteClientContract above). If the Storage removal fails, the
-  // row is deliberately left in place rather than deleting a row whose files are now orphaned.
+  // contract), then the metadata row via delete_client_renewal_payment (2026-12-03, replacing the
+  // old direct delete through client_renewal_payments_delete_rls — see
+  // 20270227000000_renewal_delete_reconciliation.sql for why: a direct table delete never touched
+  // client_renewal_events/clients.renewal_history_count, so deleting a payment could leave a
+  // cycle's confirmation standing with nothing behind it, or vice versa.
+  //
+  // The rule (2026-12-03 revision): the FIRST payment recorded for a cycle is what actually
+  // confirmed the renewal — the client may be paying the renewal value in installments, with
+  // services already active from that first payment on. So only deleting THAT one cancels the
+  // whole cycle (cascading server-side to remove every other installment still under the same
+  // renewal_sequence, and the confirmed event, and recomputing renewal_history_count). Deleting any
+  // LATER installment leaves the confirmed cycle, its event, and renewal_history_count untouched —
+  // it only reduces the amount on record for that cycle. If the Storage removal for this payment's
+  // own files fails, the row is deliberately left in place rather than deleting a row whose files
+  // are now orphaned.
   const handleDeleteClientRenewalPayment = async (paymentId: string) => {
     const payment = clientRenewalPayments.find((p) => p.id === paymentId);
     if (!payment) return;
@@ -8203,10 +8234,51 @@ export default function App() {
         showNotification('Unable to remove this payment record.', 'info');
         return;
       }
-      const { error } = await supabase.from('client_renewal_payments').delete().eq('id', paymentId);
+      const { data, error } = await supabase.rpc('delete_client_renewal_payment', { p_payment_id: paymentId });
       if (error) {
-        console.error('Supabase renewal-payment delete error:', error);
+        console.error('delete_client_renewal_payment error:', error);
         showNotification('Unable to remove this payment record.', 'info');
+        return;
+      }
+      const result = data as {
+        event_deleted?: boolean;
+        new_renewal_history_count?: number;
+        removed_payment_paths?: string[];
+      } | null;
+
+      // Deleting the FIRST (confirming) payment of a cycle cascades server-side: every other
+      // installment under that same renewal_sequence is removed too (they were only ever "toward"
+      // the confirmation that's now gone), so the RPC can hand back more Storage paths than just
+      // this one payment's own files. Clean those up too — non-fatal if it fails, same as elsewhere.
+      const removedPaymentPaths = result?.removed_payment_paths ?? [];
+      if (removedPaymentPaths.length > 0) {
+        const { error: cascadeStorageError } = await supabase.storage
+          .from('client-renewal-payments')
+          .remove(removedPaymentPaths);
+        if (cascadeStorageError) {
+          console.warn(
+            'Could not remove Storage files for the other cascade-deleted installment payments:',
+            cascadeStorageError
+          );
+        }
+      }
+
+      if (result?.event_deleted) {
+        setClientRenewalEvents((prev) =>
+          prev.filter((e) => !(e.client_id === payment.client_id && e.renewal_sequence === payment.renewal_sequence))
+        );
+        setClients((prev) =>
+          prev.map((c) =>
+            c.id === payment.client_id ? { ...c, renewal_history_count: result.new_renewal_history_count ?? 0 } : c
+          )
+        );
+        // The deleted payment was the cycle's confirming (first) payment, so the RPC cascade-deleted
+        // every other installment under this same renewal_sequence server-side too — clear all of
+        // them from local state, not just the single paymentId passed in.
+        setClientRenewalPayments((prev) =>
+          prev.filter((p) => !(p.client_id === payment.client_id && p.renewal_sequence === payment.renewal_sequence))
+        );
+        showNotification('Payment deleted — this cancelled the renewal it confirmed.');
         return;
       }
     }
