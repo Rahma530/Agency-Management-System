@@ -36,6 +36,7 @@ import {
   ClientRecord,
   ClientRenewalEventRecord,
   ClientRenewalPaymentRecord,
+  ClientUpsellEventRecord,
   RenewalEmployeeTargetRecord,
   RenewalOverallTargetRecord,
   RenewalPaymentChannel,
@@ -182,6 +183,10 @@ interface ClientRenewalsPageProps {
   // own array arrives pre-sorted renewal_sequence ascending (see App.tsx's
   // refreshClientRenewalEvents, which orders it server-side).
   clientRenewalEventsByClientId: Record<string, ClientRenewalEventRecord[]>;
+  // The "Upsell" tab's own history (2026-12-03) — distinct from the renewal timeline above; see
+  // 20270229000000_client_upsell_events.sql. Unsorted; this page sorts/filters it per-client/tab
+  // itself, same as clientRenewalPayments.
+  clientUpsellEvents: ClientUpsellEventRecord[];
   renewalEmployeeTargets: RenewalEmployeeTargetRecord[];
   // Owner's 2026-12-02 request: one team-wide target per month, shown/edited next to "Achieved"
   // on this page's Due/Achievements header bar — separate from the per-employee breakdown above.
@@ -214,7 +219,13 @@ interface ClientRenewalsPageProps {
   onSetOverallTarget: (month: string, targetValue: number) => Promise<void>;
   onRecordUpsell: (
     clientId: string,
-    patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }
+    patch: {
+      services: ServiceType[];
+      other_services: string[];
+      renewal_value: number;
+      added_service: ServiceType | null;
+      added_other_service: string | null;
+    }
   ) => Promise<void>;
   onOpenNewClientEvent?: () => void;
   // Edit/delete for the two row types this page itself creates. Renewal events can only be
@@ -280,6 +291,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   clientContracts,
   onUploadClientContract,
   clientRenewalPayments,
+  clientUpsellEvents,
   clientRenewalEventsByClientId,
   renewalEmployeeTargets,
   renewalOverallTargets,
@@ -331,7 +343,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // month purely as a convenient default, never re-derived after that.
   const [dueDateFrom, setDueDateFrom] = useState(firstDayOfThisMonth());
   const [dueDateTo, setDueDateTo] = useState(lastDayOfThisMonth());
-  const [activeSubTab, setActiveSubTab] = useState<'achievements' | 'due' | 'performance'>('due');
+  const [activeSubTab, setActiveSubTab] = useState<'achievements' | 'due' | 'upsell' | 'performance'>('due');
   const [isEventMenuOpen, setIsEventMenuOpen] = useState(false);
   const [renewalSearchOpen, setRenewalSearchOpen] = useState(false);
   const [upsellSearchOpen, setUpsellSearchOpen] = useState(false);
@@ -417,6 +429,16 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       return true;
     });
   }, [clients, visibleAgentIds, agentFilter]);
+
+  // Upsell tab (2026-12-03) — same visibility scope as amRenewalClients above, filtered down to
+  // this viewer's own clients' Upsell history, newest first.
+  const amRenewalUpsellEvents = useMemo(() => {
+    const visibleClientIds = new Set(amRenewalClients.map((c) => c.id));
+    return clientUpsellEvents
+      .filter((e) => visibleClientIds.has(e.client_id))
+      .slice()
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [clientUpsellEvents, amRenewalClients]);
 
   // Owner's 2026-12-03 report: this page felt slow to load even with a small visible client
   // count. The cause: paidForCycle/hasCyclePayment/latestDuration (called once per ROW, on every
@@ -595,6 +617,20 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         achievedByEmployee.set(p.recorded_by, (achievedByEmployee.get(p.recorded_by) || 0) + p.amount_paid);
       });
 
+    // Owner's 2026-12-03 request: an Upsell counts toward the same AM's "Achieved" figure here,
+    // same date range as renewal payments above — added_value is the delta it added, never the
+    // client's whole new total (which would double-count whatever was already credited earlier).
+    clientUpsellEvents
+      .filter(
+        (e) =>
+          (!dueDateFrom || e.created_at.slice(0, 10) >= dueDateFrom) &&
+          (!dueDateTo || e.created_at.slice(0, 10) <= dueDateTo) &&
+          (!visibleAgentIds || visibleAgentIds.has(e.recorded_by))
+      )
+      .forEach((e) => {
+        achievedByEmployee.set(e.recorded_by, (achievedByEmployee.get(e.recorded_by) || 0) + e.added_value);
+      });
+
     // When an Agent filter is set, show ONLY that agent — not that agent plus every other
     // employee who happens to have a target set for this month (the earlier bug: Farah kept
     // showing up alongside Malak because the target-holder list was merged in unconditionally,
@@ -623,7 +659,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     // Team Leads listed first (owner's request — e.g. Shahd, as team lead, should appear at the
     // top with a "(TL)" tag), everyone else keeps their existing relative order after that.
     return rows.sort((a, b) => Number(b.isTeamLead) - Number(a.isTeamLead));
-  }, [clientRenewalPayments, renewalEmployeeTargets, users, month, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
+  }, [clientRenewalPayments, clientUpsellEvents, renewalEmployeeTargets, users, month, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
 
   // Quick Target/Achieved summary shown on the Due and Achievements tabs (not just buried inside
   // the separate Team Performance tab) — owner's 2026-11-19 request, then 2026-12-02 request to
@@ -930,6 +966,14 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           >
             Due ({dueClients.length})
           </button>
+          <button
+            onClick={() => setActiveSubTab('upsell')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              activeSubTab === 'upsell' ? 'bg-purple-600 text-white shadow-sm' : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            Upsell ({amRenewalUpsellEvents.length})
+          </button>
           {(isManagement || isTeamLead) && (
             <button
               onClick={() => setActiveSubTab('performance')}
@@ -942,7 +986,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           )}
         </div>
 
-        {activeSubTab !== 'performance' && (
+        {(activeSubTab === 'due' || activeSubTab === 'achievements') && (
           <div className="flex items-center gap-2 text-[11px]">
             <OverallTargetBadge
               target={targetAchievedSummary.totalTarget}
@@ -973,7 +1017,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           page should work as well on a phone as on a PC, not just be technically reachable via
           sideways scrolling. The two layouts read the same computed values per row and share
           renderRenewalHistoryCell/renderRowActions above, so they can't drift apart. */}
-      {activeSubTab !== 'performance' && (
+      {(activeSubTab === 'due' || activeSubTab === 'achievements') && (
         <div className="hidden md:block rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -1081,7 +1125,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
 
       {/* Phone layout for the same Due/Achievements list — stacked cards instead of a 9-column
           table. Shown only under md (the table above takes over from md and up). */}
-      {activeSubTab !== 'performance' && (
+      {(activeSubTab === 'due' || activeSubTab === 'achievements') && (
         <div className="md:hidden space-y-2.5">
           {rows.map((client) => {
             const remaining = remainingForCycle(client);
@@ -1182,6 +1226,55 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               No clients in this view.
             </p>
           )}
+        </div>
+      )}
+
+      {/* Upsell — its own tab (2026-12-03): a history of every Upsell logged for this viewer's
+          clients, distinct from the Due/Achievements renewal timeline above. Added_value — the
+          delta an Upsell added, not the client's whole new total — is what also counts toward
+          this same AM's Team Performance "Achieved" figure. */}
+      {activeSubTab === 'upsell' && (
+        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
+                <th className="p-3.5">Client</th>
+                <th className="p-3.5">Date</th>
+                <th className="p-3.5">Service Added</th>
+                <th className="p-3.5">New Renewal Value</th>
+                <th className="p-3.5">Added Value</th>
+                <th className="p-3.5">Recorded By</th>
+              </tr>
+            </thead>
+            <tbody>
+              {amRenewalUpsellEvents.map((event) => {
+                const client = clients.find((c) => c.id === event.client_id);
+                const recordedByUser = users.find((u) => u.id === event.recorded_by);
+                const addedLabel =
+                  [
+                    ...event.services_added.map((s) => SERVICE_LABELS[s] || s),
+                    ...event.other_services_added,
+                  ].join(', ') || '—';
+                return (
+                  <tr key={event.id} className="border-b border-stone-800/40 hover:bg-stone-800/20 transition-colors">
+                    <td className="p-3.5 font-bold text-stone-200">{client?.name || event.client_id}</td>
+                    <td className="p-3.5 text-stone-300 font-mono text-xs">{event.created_at.slice(0, 10)}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">{addedLabel}</td>
+                    <td className="p-3.5 text-stone-200 font-mono">{event.new_renewal_value.toLocaleString()}</td>
+                    <td className="p-3.5 text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">{recordedByUser?.name || event.recorded_by}</td>
+                  </tr>
+                );
+              })}
+              {amRenewalUpsellEvents.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-stone-500 text-xs">
+                    No Upsells recorded yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -2826,7 +2919,13 @@ const UpsellPopover: React.FC<{
   client: ClientRecord;
   anchor: { x: number; y: number };
   onClose: () => void;
-  onSubmit: (patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }) => Promise<void>;
+  onSubmit: (patch: {
+    services: ServiceType[];
+    other_services: string[];
+    renewal_value: number;
+    added_service: ServiceType | null;
+    added_other_service: string | null;
+  }) => Promise<void>;
   // upsell_service_options (2026-12-03) — see the prop comment on ClientRenewalsPageProps.
   // Adding is open to everyone who can reach this popover; only removing is restricted.
   catalogOptions: UpsellServiceOption[];
@@ -2858,6 +2957,14 @@ const UpsellPopover: React.FC<{
       setError('Select a service to add.');
       return;
     }
+    // record_client_upsell requires a positive renewal value unconditionally (2026-12-03) — an
+    // Upsell is logged history now, not just an optional patch field, so this can no longer be
+    // silently skipped the way it could when this went through update_client_details.
+    const renewalValueNum = Number(newRenewalValue);
+    if (!newRenewalValue || Number.isNaN(renewalValueNum) || renewalValueNum <= 0) {
+      setError('Enter the new renewal value.');
+      return;
+    }
     setError('');
     setIsSaving(true);
     try {
@@ -2871,7 +2978,9 @@ const UpsellPopover: React.FC<{
       await onSubmit({
         services,
         other_services,
-        renewal_value: newRenewalValue ? Number(newRenewalValue) : undefined,
+        renewal_value: renewalValueNum,
+        added_service: isCatalogChoice ? null : (valueToAdd as ServiceType),
+        added_other_service: isCatalogChoice ? valueToAdd : null,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong while recording this upsell.');

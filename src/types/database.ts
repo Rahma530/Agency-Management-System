@@ -815,6 +815,28 @@ export interface ClientRenewalPaymentRecord {
   created_at: string;
 }
 
+// client_upsell_events — one row per Upsell (see 20270229000000_client_upsell_events.sql).
+// Owner's 2026-12-03 clarification: a monthly renewal and an Upsell are two separate things — a
+// renewal is the recurring end-of-cycle event (client_renewal_events/client_renewal_payments
+// above); an Upsell is a client, still mid-cycle, adding an extra service on top of what they
+// already have, which raises the contract value they'll carry INTO their next renewal. Logged
+// here (via record_client_upsell) so it has its own history/tab in ClientRenewalsPage.tsx,
+// distinct from the renewal timeline, while still crediting the same AM in Team Performance —
+// added_value (never the client's full new contract total, which would double-count whatever was
+// already credited at their last renewal) is what Team Performance sums alongside
+// client_renewal_payments.amount_paid for that employee.
+export interface ClientUpsellEventRecord {
+  id: string;
+  client_id: string;
+  services_added: ServiceType[];
+  other_services_added: string[];
+  previous_renewal_value: number | null;
+  new_renewal_value: number;
+  added_value: number;
+  recorded_by: string;
+  created_at: string;
+}
+
 // upsell_service_options — 2026-12-03, see 20270217000000_upsell_service_catalog.sql. A small
 // admin-managed catalog of extra labels the AM Renewal screen's Upsell "Add Service" dropdown
 // can offer beyond the closed ServiceType enum (e.g. "Moderation") — added to a client's package

@@ -135,6 +135,7 @@ import {
   ClientAccessFields,
   ClientLifecyclePeriodRecord,
   ClientRenewalEventRecord,
+  ClientUpsellEventRecord,
   NON_SENSITIVE_CLIENT_COLUMNS,
   DepartmentRecord,
   CustomRoleRecord,
@@ -766,6 +767,9 @@ export default function App() {
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [clientContracts, setClientContracts] = useState<ClientContractRecord[]>([]);
   const [clientRenewalPayments, setClientRenewalPayments] = useState<ClientRenewalPaymentRecord[]>([]);
+  // client_upsell_events (2026-12-03) — the Upsell tab's own history list in ClientRenewalsPage.tsx,
+  // distinct from the renewal timeline; see 20270229000000_client_upsell_events.sql.
+  const [clientUpsellEvents, setClientUpsellEvents] = useState<ClientUpsellEventRecord[]>([]);
   // upsell_service_options (2026-12-03) — admin-managed catalog of extra Upsell labels beyond
   // ServiceType (e.g. "Moderation"); see 20270217000000_upsell_service_catalog.sql.
   const [upsellServiceOptions, setUpsellServiceOptions] = useState<UpsellServiceOption[]>([]);
@@ -3871,6 +3875,61 @@ export default function App() {
     [refreshClientRenewalEvents]
   );
 
+  // client_upsell_events (2026-12-03) — the Upsell tab's own history, same shape as
+  // client_renewal_events above: rows are immutable once inserted (only record_client_upsell ever
+  // writes this table), so in practice this only ever handles INSERT. Sorted by created_at rather
+  // than a sequence number — upsells have no sequence, just a timeline.
+  const refreshClientUpsellEvents = useCallback(async (): Promise<void> => {
+    if (!isSupabaseConfigured()) {
+      setClientUpsellEvents([]);
+      return;
+    }
+    const { data, error } = await supabaseRaw
+      .from('client_upsell_events')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (error) {
+      console.error('Failed to refresh client upsell events from Supabase:', error);
+      return;
+    }
+    setClientUpsellEvents((data as ClientUpsellEventRecord[]) || []);
+  }, []);
+
+  const applyClientUpsellEventRealtimeChange = useCallback(
+    async (payload: RealtimePostgresChangesPayload<Record<string, unknown>>): Promise<void> => {
+      if (!isSupabaseConfigured()) return;
+      const deletedId = (payload.old as { id?: string } | null)?.id;
+      const changedId = (payload.new as { id?: string } | null)?.id ?? deletedId;
+      if (!changedId) return;
+      if (payload.eventType === 'DELETE') {
+        setClientUpsellEvents((prev) => (prev.some((r) => r.id === deletedId) ? prev.filter((r) => r.id !== deletedId) : prev));
+        return;
+      }
+      const { data, error } = await supabaseRaw
+        .from('client_upsell_events')
+        .select('*')
+        .eq('id', changedId)
+        .maybeSingle();
+      if (error) {
+        console.error('Failed to fetch the changed client upsell event; falling back to a full refresh:', error);
+        void refreshClientUpsellEvents();
+        return;
+      }
+      setClientUpsellEvents((prev) => {
+        const idx = prev.findIndex((r) => r.id === changedId);
+        const withoutRow = idx === -1 ? prev : prev.slice(0, idx).concat(prev.slice(idx + 1));
+        if (!data) return withoutRow;
+        const row = data as ClientUpsellEventRecord;
+        const insertAt = withoutRow.findIndex((r) => r.created_at > row.created_at);
+        const next = withoutRow.slice();
+        if (insertAt === -1) next.push(row);
+        else next.splice(insertAt, 0, row);
+        return next;
+      });
+    },
+    [refreshClientUpsellEvents]
+  );
+
   // Fetch initial data directly from Supabase (or fallback to initial state)
   //
   // Does NOT clear `clients` to [] before refetching (it used to) — that premature wipe
@@ -4291,6 +4350,15 @@ export default function App() {
             .select('*');
           if (!renewalPaymentErr && renewalPaymentData) {
             setClientRenewalPayments(renewalPaymentData as ClientRenewalPaymentRecord[]);
+          }
+        }),
+        // client_upsell_events (2026-12-03) — same RLS-scoped convention as client_renewal_payments.
+        runTask('client upsell events', async () => {
+          const { data: upsellEventData, error: upsellEventErr } = await supabase
+            .from('client_upsell_events')
+            .select('*');
+          if (!upsellEventErr && upsellEventData) {
+            setClientUpsellEvents(upsellEventData as ClientUpsellEventRecord[]);
           }
         }),
         runTask('renewal employee targets', async () => {
@@ -4767,6 +4835,7 @@ export default function App() {
       { table: 'platform_connections', refresh: refreshPlatformConnections, onPayload: applyPlatformConnectionRealtimeChange },
       { table: 'client_lifecycle_periods', refresh: refreshClientLifecyclePeriods, onPayload: applyClientLifecyclePeriodRealtimeChange },
       { table: 'client_renewal_events', refresh: refreshClientRenewalEvents, onPayload: applyClientRenewalEventRealtimeChange },
+      { table: 'client_upsell_events', refresh: refreshClientUpsellEvents, onPayload: applyClientUpsellEventRealtimeChange },
       // Custom roles & departments — the five tables feeding registerCustomRoleData()'s in-memory
       // permissions cache. Any change to any of them re-runs the SAME combined fetch
       // loadCustomRolesAndDepartments() already does on login, rather than patching the cache
@@ -8301,16 +8370,62 @@ export default function App() {
     showNotification('Payment record deleted.');
   };
 
-  // AM Renewal page's "Upsell" event (2026-11-19): adds a service to a client's package AND
-  // optionally bumps renewal_value — both through update_client_details (see
-  // 20270115100000_update_client_details_add_renewal_value.sql), the same generic patch path
-  // EditClientModal/ClientDashboard's own Upsell control already use. Not a payment, so it never
-  // touches client_renewal_payments.
+  // AM Renewal page's "Upsell" event (reworked 2026-12-03, see 20270229000000_client_upsell_events.sql):
+  // adds a service to a client's package mid-cycle and bumps renewal_value — distinct from a
+  // monthly renewal (client_renewal_events/client_renewal_payments), which only happens at the end
+  // of the client's current period. Used to just be a generic update_client_details patch with no
+  // record of the Upsell itself anywhere; now goes through record_client_upsell, which keeps that
+  // history (for the new Upsell tab) AND credits the recording AM in Team Performance via
+  // added_value (the delta the Upsell added, never the client's whole new total).
   const handleRecordRenewalUpsell = async (
     clientId: string,
-    patch: { services: ServiceType[]; other_services: string[]; renewal_value?: number }
+    patch: {
+      services: ServiceType[];
+      other_services: string[];
+      renewal_value: number;
+      added_service: ServiceType | null;
+      added_other_service: string | null;
+    }
   ) => {
-    await handleUpdateClientDetails(clientId, patch);
+    if (!supabaseActive) {
+      showNotification('Recording an Upsell requires a connected Supabase backend.', 'info');
+      return;
+    }
+    const { data, error } = await supabase.rpc('record_client_upsell', {
+      p_client_id: clientId,
+      p_services: patch.services,
+      p_other_services: patch.other_services,
+      p_added_service: patch.added_service,
+      p_added_other_service: patch.added_other_service,
+      p_new_renewal_value: patch.renewal_value,
+    });
+    if (error) {
+      console.error('record_client_upsell error:', error);
+      throw error;
+    }
+    const result = data as { event_id?: string; added_value?: number } | null;
+    setClients((prev) =>
+      prev.map((c) =>
+        c.id === clientId
+          ? { ...c, services: patch.services, other_services: patch.other_services, renewal_value: patch.renewal_value, contract_value: patch.renewal_value }
+          : c
+      )
+    );
+    if (result?.event_id) {
+      const newEvent: ClientUpsellEventRecord = {
+        id: result.event_id,
+        client_id: clientId,
+        services_added: patch.added_service ? [patch.added_service] : [],
+        other_services_added: patch.added_other_service ? [patch.added_other_service] : [],
+        previous_renewal_value: clients.find((c) => c.id === clientId)?.renewal_value ?? null,
+        new_renewal_value: patch.renewal_value,
+        added_value: result.added_value ?? 0,
+        recorded_by: authenticatedUser?.id || '',
+        created_at: new Date().toISOString(),
+      };
+      setClientUpsellEvents((prev) => [...prev, newEvent]);
+    }
+    showNotification('Upsell recorded.');
   };
 
   // upsell_service_options (2026-12-03) — lets the Upsell "Add Service" dropdown offer labels
@@ -10204,6 +10319,7 @@ export default function App() {
                   clientContracts={clientContracts}
                   onUploadClientContract={handleUploadClientContract}
                   clientRenewalPayments={clientRenewalPayments}
+                  clientUpsellEvents={clientUpsellEvents}
                   clientRenewalEventsByClientId={clientRenewalEventsByClientId}
                   renewalEmployeeTargets={renewalEmployeeTargets}
                   renewalOverallTargets={renewalOverallTargets}
