@@ -343,7 +343,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // month purely as a convenient default, never re-derived after that.
   const [dueDateFrom, setDueDateFrom] = useState(firstDayOfThisMonth());
   const [dueDateTo, setDueDateTo] = useState(lastDayOfThisMonth());
-  const [activeSubTab, setActiveSubTab] = useState<'achievements' | 'due' | 'upsell' | 'performance'>('due');
+  const [activeSubTab, setActiveSubTab] = useState<'achievements' | 'due' | 'new_client' | 'upsell' | 'performance'>('due');
   const [isEventMenuOpen, setIsEventMenuOpen] = useState(false);
   const [renewalSearchOpen, setRenewalSearchOpen] = useState(false);
   const [upsellSearchOpen, setUpsellSearchOpen] = useState(false);
@@ -439,6 +439,18 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       .slice()
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
   }, [clientUpsellEvents, amRenewalClients]);
+
+  // New Client tab (2026-12-03 owner request): each of the 3 "Register Event" actions gets its
+  // own tab showing only the events it created — Renewal → Achievements/Due, Upsell → Upsell
+  // above, and this one for "New Client" — clients whose am_renewal_registered_by was actually
+  // set by that event (never inferred from am_agent_id alone, same scoping rule the file's top
+  // comment already documents for amRenewalClients), newest-registered first.
+  const amRenewalNewClientEvents = useMemo(() => {
+    return amRenewalClients
+      .filter((c) => !!c.am_renewal_registered_by)
+      .slice()
+      .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  }, [amRenewalClients]);
 
   // Owner's 2026-12-03 report: this page felt slow to load even with a small visible client
   // count. The cause: paidForCycle/hasCyclePayment/latestDuration (called once per ROW, on every
@@ -967,6 +979,14 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             Due ({dueClients.length})
           </button>
           <button
+            onClick={() => setActiveSubTab('new_client')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              activeSubTab === 'new_client' ? 'bg-purple-600 text-white shadow-sm' : 'text-stone-400 hover:text-stone-200'
+            }`}
+          >
+            New Client ({amRenewalNewClientEvents.length})
+          </button>
+          <button
             onClick={() => setActiveSubTab('upsell')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               activeSubTab === 'upsell' ? 'bg-purple-600 text-white shadow-sm' : 'text-stone-400 hover:text-stone-200'
@@ -1226,6 +1246,48 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               No clients in this view.
             </p>
           )}
+        </div>
+      )}
+
+      {/* New Client — its own tab (2026-12-03 owner request): every client this viewer registered
+          here via Register Event → New Client, distinct from Renewal (Achievements/Due) and
+          Upsell below. Doesn't feed Team Performance on its own — only a client's later renewal
+          payments/Upsells do — this is purely a log of who brought the client in and when. */}
+      {activeSubTab === 'new_client' && (
+        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
+                <th className="p-3.5">Client</th>
+                <th className="p-3.5">Date Registered</th>
+                <th className="p-3.5">Services</th>
+                <th className="p-3.5">Contract Value</th>
+                <th className="p-3.5">Registered By</th>
+              </tr>
+            </thead>
+            <tbody>
+              {amRenewalNewClientEvents.map((client) => {
+                const registeredByUser = users.find((u) => u.id === client.am_renewal_registered_by);
+                const servicesLabel = getClientServices(client).map((s) => SERVICE_LABELS[s] || s).join(', ') || '—';
+                return (
+                  <tr key={client.id} className="border-b border-stone-800/40 hover:bg-stone-800/20 transition-colors">
+                    <td className="p-3.5 font-bold text-stone-200">{client.name}</td>
+                    <td className="p-3.5 text-stone-300 font-mono text-xs">{(client.created_at || '').slice(0, 10)}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">{servicesLabel}</td>
+                    <td className="p-3.5 text-stone-200 font-mono">{(client.contract_value ?? 0).toLocaleString()}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">{registeredByUser?.name || client.am_renewal_registered_by}</td>
+                  </tr>
+                );
+              })}
+              {amRenewalNewClientEvents.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="p-6 text-center text-stone-500 text-xs">
+                    No clients registered here yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -2970,17 +3032,28 @@ const UpsellPopover: React.FC<{
     try {
       const isCatalogChoice = serviceToAdd.startsWith(CUSTOM_OPTION_PREFIX);
       const valueToAdd = isCatalogChoice ? serviceToAdd.slice(CUSTOM_OPTION_PREFIX.length) : serviceToAdd;
+      const { services: servicesBefore, other_services: otherBefore } = splitClientServices([
+        ...existingServices,
+        ...existingCustom,
+      ]);
       const { services, other_services } = splitClientServices([
         ...existingServices,
         ...existingCustom,
         valueToAdd,
       ]);
+      // Which bucket the added value actually landed in, not whether it came from the free-text
+      // catalog — a catalog-promoted value like 'moderation' (2026-12-03 owner decision) now
+      // resolves through splitClientServices into other_services, not the catalogOptions bucket,
+      // so isCatalogChoice alone would mislabel it as a core "added_service". Diffing before/after
+      // is correct regardless of where the picked value came from.
+      const newCoreService = services.find((s) => !servicesBefore.includes(s)) ?? null;
+      const newOtherService = other_services.find((s) => !otherBefore.includes(s)) ?? null;
       await onSubmit({
         services,
         other_services,
         renewal_value: renewalValueNum,
-        added_service: isCatalogChoice ? null : (valueToAdd as ServiceType),
-        added_other_service: isCatalogChoice ? valueToAdd : null,
+        added_service: newCoreService,
+        added_other_service: newOtherService,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong while recording this upsell.');
