@@ -45,6 +45,7 @@ import {
 import { getClientServices, getClientCustomServices, SERVICE_LABELS, CLIENT_SERVICE_OPTIONS } from '../lib/clientServices';
 import { splitClientServices } from '../lib/clientServices';
 import { supabase } from '../lib/supabase';
+import { getClientCompanyLabel } from '../lib/clientCompany';
 
 // Same private-bucket + signed-URL pattern as ClientContractsPanel.tsx/TaskAttachmentList.tsx —
 // short-lived (5 min) signed URLs, never a permanent public link, fetched client-side for
@@ -285,6 +286,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [installmentClientId, setInstallmentClientId] = useState<string | null>(null);
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
   const [historyClientId, setHistoryClientId] = useState<string | null>(null);
+  // Owner's 2026-12-03 request: a NEW, separate view opened by clicking the client's name —
+  // every past renewal (merged from both client_renewal_events and client_renewal_payments) with
+  // its contract, transfer screenshot ("invoice"), duration, date and payment method, plus which
+  // sibling company (Kesra/Fast Growth/Top Rate) the client belongs to. Deliberately independent
+  // of historyClientId/paymentHistoryClientId above — those stay reachable from their own
+  // existing badge/button, unchanged.
+  const [detailsClientId, setDetailsClientId] = useState<string | null>(null);
   const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
   // Set alongside paymentHistoryClientId only when the row's own Edit button (not the Paid-column
   // link) opened the popover — owner's 2026-12-01 request: fix a wrongly-recorded renewal payment
@@ -387,6 +395,16 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       .slice()
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     return payments[0]?.renewal_duration_months ?? null;
+  };
+
+  // Owner's 2026-12-03 request: "Paid To" (the payment method/channel) must be visible on the
+  // main table too, not only inside Payment History — same "most recent payment wins" convention
+  // latestDuration already uses.
+  const latestPaymentChannel = (client: ClientRecord): RenewalPaymentChannel | null => {
+    const payments = (paymentsByClientId.get(client.id) || [])
+      .slice()
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return payments[0]?.payment_channel ?? null;
   };
 
   // Most clients have no client_renewal_payments row yet (renewal_value/duration only get set
@@ -520,6 +538,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const upsellClient = upsellClientId ? clients.find((c) => c.id === upsellClientId) : null;
   const historyClient = historyClientId ? clients.find((c) => c.id === historyClientId) : null;
   const paymentHistoryClient = paymentHistoryClientId ? clients.find((c) => c.id === paymentHistoryClientId) : null;
+  const detailsClient = detailsClientId ? clients.find((c) => c.id === detailsClientId) : null;
 
   // Default anchor for popovers triggered from the search-first flows (Renewal/Upsell Events),
   // which have no specific row to anchor to — placed just under the top bar, roughly centered.
@@ -845,6 +864,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <th className="p-3.5">Renewal Date</th>
                 <th className="p-3.5">Renewal History</th>
                 <th className="p-3.5">Duration</th>
+                <th className="p-3.5">Paid To</th>
                 <th className="p-3.5">Renewal Value</th>
                 <th className="p-3.5">Paid</th>
                 <th className="p-3.5">Remaining</th>
@@ -865,17 +885,19 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     }`}
                   >
                     <td className="p-3.5 font-bold text-stone-200">
-                      {/* Owner's 2026-12-03 request: clicking the client's name should jump
-                          straight to their renewal history (contract + screenshots included),
-                          instead of needing to find the separate Renewal History badge/button. */}
+                      {/* Owner's 2026-12-03 request: clicking the client's name opens a new,
+                          separate "full details" view — every past renewal with its contract,
+                          invoice (transfer screenshot), duration, date and payment method, plus
+                          the sibling company — instead of needing to find the separate Renewal
+                          History / Payment History badges/buttons. */}
                       <button
                         onClick={(e) => {
                           const rect = e.currentTarget.getBoundingClientRect();
                           setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
-                          setHistoryClientId(client.id);
+                          setDetailsClientId(client.id);
                         }}
                         className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
-                        title="View this client's renewal history, contract and transfer screenshots"
+                        title="View this client's full renewal details: contract, invoices, duration, dates and payment method"
                       >
                         {client.name}
                       </button>
@@ -889,6 +911,12 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{client.renewal_date || '—'}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{renderRenewalHistoryCell(client)}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{formatDuration(effectiveDurationMonths(client))}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">
+                      {(() => {
+                        const channel = latestPaymentChannel(client);
+                        return channel ? PAYMENT_CHANNEL_LABELS[channel] : '—';
+                      })()}
+                    </td>
                     <td className="p-3.5 text-stone-200 font-mono">
                       {renewalValue != null ? renewalValue.toLocaleString() : '—'}
                     </td>
@@ -923,7 +951,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="p-6 text-center text-stone-500 text-xs">
+                  <td colSpan={10} className="p-6 text-center text-stone-500 text-xs">
                     No clients in this view.
                   </td>
                 </tr>
@@ -954,10 +982,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       onClick={(e) => {
                         const rect = e.currentTarget.getBoundingClientRect();
                         setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
-                        setHistoryClientId(client.id);
+                        setDetailsClientId(client.id);
                       }}
                       className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
-                      title="View this client's renewal history, contract and transfer screenshots"
+                      title="View this client's full renewal details: contract, invoices, duration, dates and payment method"
                     >
                       {client.name}
                     </button>
@@ -981,6 +1009,15 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                   <div>
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Duration</div>
                     <div className="text-stone-300">{formatDuration(effectiveDurationMonths(client))}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Paid To</div>
+                    <div className="text-stone-300">
+                      {(() => {
+                        const channel = latestPaymentChannel(client);
+                        return channel ? PAYMENT_CHANNEL_LABELS[channel] : '—';
+                      })()}
+                    </div>
                   </div>
                   <div>
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Renewal Value</div>
@@ -1173,6 +1210,17 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             await onUpdateRenewalPayment(paymentId, patch);
           }}
           onDelete={onDeleteRenewalPayment}
+        />
+      )}
+
+      {detailsClient && (
+        <ClientRenewalDetailsPopover
+          client={detailsClient}
+          events={clientRenewalEventsByClientId[detailsClient.id] || []}
+          payments={paymentsByClientId.get(detailsClient.id) || []}
+          existingContracts={contractsByClientId.get(detailsClient.id) || []}
+          anchor={popoverAnchor}
+          onClose={() => setDetailsClientId(null)}
         />
       )}
 
@@ -2027,6 +2075,155 @@ const PaymentHistoryPopover: React.FC<{
         </div>
       )}
       {error && <p className="text-xs text-rose-400">{error}</p>}
+    </AnchoredPopover>
+  );
+};
+
+// Owner's 2026-12-03 request: a NEW, separate "full details" view, opened by clicking the
+// client's name — every past renewal merged from BOTH client_renewal_events (dates, and for old
+// pre-ledger renewals, their own screenshot) and client_renewal_payments (duration, payment
+// method, amounts, and that specific renewal's own screenshot/contract if one was uploaded with
+// it), plus the client's real contract and which sibling company (Kesra/Fast Growth/Top Rate)
+// they belong to. Deliberately separate from RenewalHistoryPopover/PaymentHistoryPopover above —
+// those stay reachable from their own existing badge/button, unchanged, as the owner asked.
+const ClientRenewalDetailsPopover: React.FC<{
+  client: ClientRecord;
+  events: ClientRenewalEventRecord[];
+  payments: ClientRenewalPaymentRecord[];
+  existingContracts: ClientContractRecord[];
+  anchor: { x: number; y: number };
+  onClose: () => void;
+}> = ({ client, events, payments, existingContracts, anchor, onClose }) => {
+  const latestContract = useMemo(
+    () => existingContracts.slice().sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))[0] ?? null,
+    [existingContracts]
+  );
+  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
+
+  type MergedRenewalEntry = {
+    sequence: number;
+    date: string | null;
+    durationMonths: 1 | 3 | 6 | 12 | null;
+    paymentChannel: RenewalPaymentChannel | null;
+    screenshotPath: string | null;
+    newContractPath: string | null;
+  };
+
+  // Merge by renewal_sequence: an event row supplies the confirmed date (and, for an old
+  // pre-ledger renewal, its own screenshot); a payment row (or the latest of several, for an
+  // installment plan sharing one sequence) supplies duration/payment method/amount and that
+  // renewal's own screenshot/contract if one was uploaded specifically with it.
+  const merged = useMemo(() => {
+    const bySequence = new Map<number, MergedRenewalEntry>();
+    for (const e of events) {
+      bySequence.set(e.renewal_sequence, {
+        sequence: e.renewal_sequence,
+        date: e.actual_renewal_date || e.completed_target_date || null,
+        durationMonths: null,
+        paymentChannel: null,
+        screenshotPath: e.transfer_screenshot_path || null,
+        newContractPath: null,
+      });
+    }
+    const paymentsBySequence = new Map<number, ClientRenewalPaymentRecord[]>();
+    for (const p of payments) {
+      const list = paymentsBySequence.get(p.renewal_sequence);
+      if (list) list.push(p);
+      else paymentsBySequence.set(p.renewal_sequence, [p]);
+    }
+    for (const [seq, list] of paymentsBySequence) {
+      const latest = list.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      const existing = bySequence.get(seq);
+      bySequence.set(seq, {
+        sequence: seq,
+        date: existing?.date || latest.payment_date || null,
+        durationMonths: latest.renewal_duration_months,
+        paymentChannel: latest.payment_channel,
+        screenshotPath: existing?.screenshotPath || latest.transfer_screenshot_path || null,
+        newContractPath: latest.new_contract_path || null,
+      });
+    }
+    return Array.from(bySequence.values()).sort((a, b) => b.sequence - a.sequence);
+  }, [events, payments]);
+
+  const screenshotUrls = useSignedUrls(
+    'client-renewal-payments',
+    merged.map((m) => m.screenshotPath)
+  );
+  const perEntryContractUrls = useSignedUrls(
+    'client-renewal-payments',
+    merged.map((m) => m.newContractPath)
+  );
+
+  return (
+    <AnchoredPopover anchor={anchor} width={400} title={`${client.name} — Full Details`} onClose={onClose}>
+      <div className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-2 mb-2">
+        <span className="text-stone-400">Company</span>
+        <span className="text-stone-200 font-semibold">{getClientCompanyLabel(client.company)}</span>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-2 mb-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <FileSignature className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+          {latestContract ? (
+            <>
+              <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={40} />
+              <span className="text-stone-300 truncate">{latestContract.filename}</span>
+            </>
+          ) : (
+            <span className="text-amber-400/90">No contract on file for this client</span>
+          )}
+        </div>
+      </div>
+
+      {merged.length === 0 ? (
+        <p className="text-xs text-stone-500">No renewals confirmed yet for this client.</p>
+      ) : (
+        <div className="space-y-1.5">
+          {merged.map((entry) => {
+            const durationLabel = entry.durationMonths
+              ? DURATION_OPTIONS.find((d) => d.value === entry.durationMonths)?.label || `${entry.durationMonths} months`
+              : 'Not recorded';
+            return (
+              <div key={entry.sequence} className="bg-black/20 rounded-lg px-2.5 py-2 text-xs space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-stone-300 font-semibold">Renewal #{entry.sequence}</span>
+                  <span className="text-stone-400 font-mono">{entry.date || '—'}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 text-stone-400">
+                  <div>
+                    Duration: <span className="text-stone-300">{durationLabel}</span>
+                  </div>
+                  <div>
+                    Paid To:{' '}
+                    <span className="text-stone-300">
+                      {entry.paymentChannel ? PAYMENT_CHANNEL_LABELS[entry.paymentChannel] : 'Not recorded'}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <span className="text-stone-400">Invoice (transfer screenshot): </span>
+                  {entry.screenshotPath ? (
+                    <div className="mt-1">
+                      <InlineFilePreview url={screenshotUrls[entry.screenshotPath] || ''} alt="Transfer screenshot" size={56} />
+                    </div>
+                  ) : (
+                    <span className="text-amber-400/80">Not recorded</span>
+                  )}
+                </div>
+                {entry.newContractPath && (
+                  <div>
+                    <span className="text-stone-400">Contract uploaded with this renewal: </span>
+                    <div className="mt-1">
+                      <InlineFilePreview url={perEntryContractUrls[entry.newContractPath] || ''} alt="Contract" size={56} />
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </AnchoredPopover>
   );
 };
