@@ -204,7 +204,12 @@ interface ClientRenewalsPageProps {
   // row except the latest.
   onUpdateRenewalEvent: (
     eventId: string,
-    patch: { completed_target_date: string; actual_renewal_date: string; transferScreenshot?: File | null }
+    patch: {
+      completed_target_date: string;
+      actual_renewal_date: string;
+      transferScreenshot?: File | null;
+      newContract?: File | null;
+    }
   ) => Promise<void>;
   onDeleteRenewalEvent: (eventId: string) => Promise<void>;
   onUpdateRenewalPayment: (
@@ -1080,7 +1085,15 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           existingContracts={clientContracts.filter((c) => c.client_id === historyClient.id)}
           anchor={popoverAnchor}
           onClose={() => setHistoryClientId(null)}
-          onUpdate={onUpdateRenewalEvent}
+          onUpdate={async (eventId, patch) => {
+            // Owner's 2026-12-03 request: uploading a different contract while editing an old
+            // renewal must also land on Client Dashboard (client_contracts) — same dual-write
+            // RecordPaymentPopover's block above already does for newContract.
+            if (patch.newContract) {
+              await onUploadClientContract(historyClient.id, patch.newContract);
+            }
+            await onUpdateRenewalEvent(eventId, patch);
+          }}
           onDelete={onDeleteRenewalEvent}
         />
       )}
@@ -1376,7 +1389,12 @@ const RenewalHistoryPopover: React.FC<{
   onClose: () => void;
   onUpdate: (
     eventId: string,
-    patch: { completed_target_date: string; actual_renewal_date: string; transferScreenshot?: File | null }
+    patch: {
+      completed_target_date: string;
+      actual_renewal_date: string;
+      transferScreenshot?: File | null;
+      newContract?: File | null;
+    }
   ) => Promise<void>;
   onDelete: (eventId: string) => Promise<void>;
 }> = ({ client, events, existingContracts, anchor, initialEditEventId, onClose, onUpdate, onDelete }) => {
@@ -1403,6 +1421,15 @@ const RenewalHistoryPopover: React.FC<{
     () => existingContracts.slice().sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))[0] ?? null,
     [existingContracts]
   );
+  const hasExistingContract = !!latestContract;
+  // Owner's 2026-12-03 request: the contract shown on an old renewal is no longer read-only —
+  // she can keep the real one linked from Client Dashboard, or upload a different one here
+  // instead, same "keep existing / upload new" choice RecordPaymentPopover already uses. And,
+  // same request: BOTH the contract and the transfer screenshot are now mandatory before Save —
+  // "already on file" counts as satisfying that, a fresh upload also counts, but leaving both
+  // empty does not.
+  const [contractChoice, setContractChoice] = useState<'keep' | 'new'>(hasExistingContract ? 'keep' : 'new');
+  const [newContract, setNewContract] = useState<File | null>(null);
   const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
   // Every event's already-attached screenshot (not just the one being edited) — so the plain,
   // non-editing row below can show it too, not only after clicking Edit.
@@ -1462,15 +1489,37 @@ const RenewalHistoryPopover: React.FC<{
 
                 <div>
                   <p className="text-stone-400 mb-1 flex items-center gap-1">
-                    <FileSignature className="w-3.5 h-3.5" /> Contract (from Client Dashboard, automatic)
+                    <FileSignature className="w-3.5 h-3.5" /> Contract (required)
                   </p>
-                  {latestContract ? (
-                    <div className="flex items-center gap-2">
+                  {hasExistingContract ? (
+                    <div className="flex items-center gap-4 text-stone-300">
+                      <label className="flex items-center gap-1.5">
+                        <input type="radio" checked={contractChoice === 'keep'} onChange={() => setContractChoice('keep')} />
+                        Keep existing contract
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input type="radio" checked={contractChoice === 'new'} onChange={() => setContractChoice('new')} />
+                        Upload a new contract
+                      </label>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-amber-400/90">
+                      No contract is on file for this client on Client Dashboard — upload one below; it will be saved there too.
+                    </p>
+                  )}
+                  {contractChoice === 'keep' && latestContract && (
+                    <div className="mt-2 flex items-center gap-2">
                       <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={48} />
                       <span className="text-[11px] text-stone-400">{latestContract.filename}</span>
                     </div>
-                  ) : (
-                    <p className="text-[11px] text-stone-500">No contract on file for this client on Client Dashboard.</p>
+                  )}
+                  {contractChoice === 'new' && (
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf,.doc,.docx"
+                      onChange={(e) => setNewContract(e.target.files?.[0] || null)}
+                      className="w-full mt-2 text-stone-300"
+                    />
                   )}
                 </div>
 
@@ -1479,6 +1528,8 @@ const RenewalHistoryPopover: React.FC<{
                     onClick={() => {
                       setEditingId(null);
                       setScreenshot(null);
+                      setContractChoice(hasExistingContract ? 'keep' : 'new');
+                      setNewContract(null);
                     }}
                     className="px-2.5 py-1 rounded-lg text-stone-300 bg-stone-800/60"
                   >
@@ -1491,6 +1542,21 @@ const RenewalHistoryPopover: React.FC<{
                         setError('Both dates are required.');
                         return;
                       }
+                      // Owner's 2026-12-03 request: both the contract and the transfer screenshot
+                      // are now mandatory before Save — an already-attached one counts, a freshly
+                      // picked one counts, but neither is not acceptable.
+                      if (!event.transfer_screenshot_path && !screenshot) {
+                        setError('A transfer screenshot is required.');
+                        return;
+                      }
+                      if (contractChoice === 'keep' && !hasExistingContract) {
+                        setError('This client has no contract on file — please upload one.');
+                        return;
+                      }
+                      if (contractChoice === 'new' && !newContract) {
+                        setError(hasExistingContract ? 'Please choose a new contract file, or switch back to "Keep existing contract".' : 'A contract file is required — this client has none on file yet.');
+                        return;
+                      }
                       setError('');
                       setBusyId(event.id);
                       try {
@@ -1498,9 +1564,11 @@ const RenewalHistoryPopover: React.FC<{
                           completed_target_date: targetInput,
                           actual_renewal_date: confirmedInput,
                           transferScreenshot: screenshot,
+                          newContract: contractChoice === 'new' ? newContract : null,
                         });
                         setEditingId(null);
                         setScreenshot(null);
+                        setNewContract(null);
                       } catch (err) {
                         setError(err instanceof Error ? err.message : 'Could not save this renewal record.');
                       } finally {
@@ -1541,6 +1609,8 @@ const RenewalHistoryPopover: React.FC<{
                       setTargetInput(event.completed_target_date);
                       setConfirmedInput(event.actual_renewal_date);
                       setScreenshot(null);
+                      setContractChoice(hasExistingContract ? 'keep' : 'new');
+                      setNewContract(null);
                       setError('');
                     }}
                     className="px-2 py-1 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"

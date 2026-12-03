@@ -7925,7 +7925,12 @@ export default function App() {
   // coalesce), so editing just the dates can never wipe out a screenshot added earlier.
   const handleUpdateClientRenewalEvent = async (
     eventId: string,
-    patch: { completed_target_date: string; actual_renewal_date: string; transferScreenshot?: File | null }
+    patch: {
+      completed_target_date: string;
+      actual_renewal_date: string;
+      transferScreenshot?: File | null;
+      newContract?: File | null;
+    }
   ) => {
     if (!supabaseActive) {
       showNotification('Editing a renewal record requires a connected Supabase backend.', 'info');
