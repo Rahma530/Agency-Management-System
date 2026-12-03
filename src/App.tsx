@@ -8228,9 +8228,10 @@ export default function App() {
   };
 
   // upsell_service_options (2026-12-03) — lets the Upsell "Add Service" dropdown offer labels
-  // beyond ServiceType (e.g. "Moderation") without a code change: executive/head_of_technical/
-  // am_team_lead add/remove a catalog row from the UI itself; RLS (upsell_service_options_select_rls)
-  // and the RPCs' own role checks are the real gate, this is just the optimistic local update.
+  // beyond ServiceType (e.g. "Moderation") without a code change: any renewal-tab role (incl.
+  // am_agent) can add a catalog row from the UI itself, only executive/head_of_technical/
+  // am_team_lead can remove one; RLS (upsell_service_options_select_rls) and the RPCs' own role
+  // checks are the real gate, this is just the optimistic local update.
   const handleAddUpsellServiceOption = async (label: string) => {
     if (!supabaseActive) {
       showNotification('Adding a service option requires a connected Supabase backend.', 'info');

@@ -20,10 +20,14 @@
 -- other service would need.
 --
 -- Same visibility as the rest of the Upsell feature (mirrors client_upsells_select_rls): every
--- role that can open the AM Renewal page can see and pick from the catalog, but only
--- executive/head_of_technical/am_team_lead can add or remove an option -- RPC-gated, no raw
--- INSERT/DELETE grant to `authenticated`, same convention as every other write path in this
--- schema (record_client_upsell, set_client_status, etc.).
+-- role that can open the AM Renewal page can see, pick from, AND add to the catalog -- am_agent
+-- included, since am_agent is the role that actually registers most Upsells day to day; blocking
+-- that role from adding would leave the one who needs a new label most often unable to add it.
+-- Only REMOVING an option is kept to executive/head_of_technical/am_team_lead (an am_agent typo
+-- or accidental duplicate is still cleanable by a lead, same ownership level as every other
+-- catalog-management action in this schema) -- RPC-gated, no raw INSERT/DELETE grant to
+-- `authenticated`, same convention as every other write path here (record_client_upsell,
+-- set_client_status, etc.).
 begin;
 
 create table public.upsell_service_options (
@@ -67,7 +71,7 @@ begin
     raise exception 'You must be signed in as a KMS employee to add a service option.';
   end if;
 
-  if v_caller_role not in ('executive', 'head_of_technical', 'am_team_lead') then
+  if v_caller_role not in ('executive', 'head_of_technical', 'am_team_lead', 'am_agent') then
     raise exception 'You do not have permission to add a new Upsell service option.';
   end if;
 
