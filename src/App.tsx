@@ -120,6 +120,7 @@ import {
   MeetingRecord,
   ClientContractRecord,
   ClientRenewalPaymentRecord,
+  UpsellServiceOption,
   RenewalEmployeeTargetRecord,
   RenewalOverallTargetRecord,
   RenewalPaymentChannel,
@@ -764,6 +765,9 @@ export default function App() {
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [clientContracts, setClientContracts] = useState<ClientContractRecord[]>([]);
   const [clientRenewalPayments, setClientRenewalPayments] = useState<ClientRenewalPaymentRecord[]>([]);
+  // upsell_service_options (2026-12-03) — admin-managed catalog of extra Upsell labels beyond
+  // ServiceType (e.g. "Moderation"); see 20270217000000_upsell_service_catalog.sql.
+  const [upsellServiceOptions, setUpsellServiceOptions] = useState<UpsellServiceOption[]>([]);
   const [renewalEmployeeTargets, setRenewalEmployeeTargets] = useState<RenewalEmployeeTargetRecord[]>([]);
   const [renewalOverallTargets, setRenewalOverallTargets] = useState<RenewalOverallTargetRecord[]>([]);
   const [briefAttachments, setBriefAttachments] = useState<BriefAttachmentRecord[]>([]);
@@ -4291,6 +4295,16 @@ export default function App() {
             .select('*');
           if (!renewalTargetErr && renewalTargetData) {
             setRenewalEmployeeTargets(renewalTargetData as RenewalEmployeeTargetRecord[]);
+          }
+        }),
+        // upsell_service_options (2026-12-03) — tiny catalog, RLS-scoped the same way as the
+        // rest of this feature (upsell_service_options_select_rls).
+        runTask('upsell service options', async () => {
+          const { data: upsellOptionData, error: upsellOptionErr } = await supabase
+            .from('upsell_service_options')
+            .select('*');
+          if (!upsellOptionErr && upsellOptionData) {
+            setUpsellServiceOptions(upsellOptionData as UpsellServiceOption[]);
           }
         }),
         // renewal_overall_targets (owner's 2026-12-02 request): the single team-wide target shown
@@ -8213,6 +8227,54 @@ export default function App() {
     await handleUpdateClientDetails(clientId, patch);
   };
 
+  // upsell_service_options (2026-12-03) — lets the Upsell "Add Service" dropdown offer labels
+  // beyond ServiceType (e.g. "Moderation") without a code change: executive/head_of_technical/
+  // am_team_lead add/remove a catalog row from the UI itself; RLS (upsell_service_options_select_rls)
+  // and the RPCs' own role checks are the real gate, this is just the optimistic local update.
+  const handleAddUpsellServiceOption = async (label: string) => {
+    if (!supabaseActive) {
+      showNotification('Adding a service option requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { data: newId, error } = await supabase.rpc('add_upsell_service_option', { p_label: label });
+    if (error) {
+      console.error('add_upsell_service_option error:', error);
+      throw error;
+    }
+
+    setUpsellServiceOptions((prev) =>
+      prev.some((o) => o.label.trim().toLowerCase() === label.trim().toLowerCase())
+        ? prev
+        : [
+            ...prev,
+            {
+              id: (newId as string) || `upsvc-${Date.now().toString().slice(-6)}`,
+              label: label.trim(),
+              created_by: currentUser.id,
+              created_at: new Date().toISOString(),
+            },
+          ]
+    );
+    showNotification('Service option added.');
+  };
+
+  const handleDeleteUpsellServiceOption = async (optionId: string) => {
+    if (!supabaseActive) {
+      showNotification('Removing a service option requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const { error } = await supabase.rpc('delete_upsell_service_option', { p_id: optionId });
+    if (error) {
+      console.error('delete_upsell_service_option error:', error);
+      throw error;
+    }
+
+    setUpsellServiceOptions((prev) => prev.filter((o) => o.id !== optionId));
+    showNotification('Service option removed.');
+  };
+
   // Client Renewals page, employee panel: only a manager/team lead may call this (enforced
   // server-side too — upsert_renewal_employee_target checks users.manager_id itself). month is
   // passed as any date within the target month; the RPC normalizes it to the 1st.
@@ -10033,6 +10095,9 @@ export default function App() {
                   onDeleteRenewalEvent={handleDeleteClientRenewalEvent}
                   onUpdateRenewalPayment={handleUpdateClientRenewalPayment}
                   onDeleteRenewalPayment={handleDeleteClientRenewalPayment}
+                  upsellServiceOptions={upsellServiceOptions}
+                  onAddUpsellServiceOption={handleAddUpsellServiceOption}
+                  onDeleteUpsellServiceOption={handleDeleteUpsellServiceOption}
                   onOpenNewClientEvent={
                     canRegisterClients
                       ? () => {
