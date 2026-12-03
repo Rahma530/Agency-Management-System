@@ -834,7 +834,20 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     }`}
                   >
                     <td className="p-3.5 font-bold text-stone-200">
-                      {client.name}
+                      {/* Owner's 2026-12-03 request: clicking the client's name should jump
+                          straight to their renewal history (contract + screenshots included),
+                          instead of needing to find the separate Renewal History badge/button. */}
+                      <button
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                          setHistoryClientId(client.id);
+                        }}
+                        className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                        title="View this client's renewal history, contract and transfer screenshots"
+                      >
+                        {client.name}
+                      </button>
                       {hasRemaining && <AlertTriangle className="inline-block w-3.5 h-3.5 text-amber-400 ml-1.5" />}
                       {client.am_renewal_registered_by && (
                         <span className="ml-1.5 align-middle px-1.5 py-0.5 rounded-full text-[10px] font-normal bg-purple-700 text-white">
@@ -906,7 +919,17 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="font-bold text-stone-200 text-sm">
-                    {client.name}
+                    <button
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                        setHistoryClientId(client.id);
+                      }}
+                      className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                      title="View this client's renewal history, contract and transfer screenshots"
+                    >
+                      {client.name}
+                    </button>
                     {hasRemaining && <AlertTriangle className="inline-block w-3.5 h-3.5 text-amber-400 ml-1.5" />}
                     {client.am_renewal_registered_by && (
                       <span className="block mt-1 w-fit px-1.5 py-0.5 rounded-full text-[10px] font-normal bg-purple-700 text-white">
@@ -1440,6 +1463,22 @@ const RenewalHistoryPopover: React.FC<{
 
   return (
     <AnchoredPopover anchor={anchor} width={380} title={`Renewal History — ${client.name}`} onClose={onClose}>
+      {/* Owner's 2026-12-03 request: the contract should show plainly as soon as this opens —
+          not only after clicking Edit on a specific renewal. One contract per client (from
+          Client Dashboard), shown once here regardless of which renewal row it belongs to. */}
+      <div className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-2 mb-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <FileSignature className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+          {latestContract ? (
+            <>
+              <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={40} />
+              <span className="text-stone-300 truncate">{latestContract.filename}</span>
+            </>
+          ) : (
+            <span className="text-amber-400/90">No contract on file for this client</span>
+          )}
+        </div>
+      </div>
       {events.length === 0 ? (
         <p className="text-xs text-stone-500">No renewals confirmed yet for this client.</p>
       ) : (
