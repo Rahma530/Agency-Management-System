@@ -7916,19 +7916,45 @@ export default function App() {
   // Edit a confirmed renewal's two dates — delegates every permission/validation check to
   // update_client_renewal_event (20270213000000_am_renewal_crud.sql); on success just patches the
   // one row in local state.
+  //
+  // Owner's 2026-12-03 request: a renewal from before client_renewal_payments existed has no
+  // payment row to carry a transfer screenshot — so this now ALSO accepts one, uploaded straight
+  // onto the renewal record it's actually about (same bucket/path convention the payment ledger
+  // already uses, just keyed by this event's own id). transferScreenshot is optional: passing
+  // none leaves whatever's already attached untouched (update_client_renewal_event's own
+  // coalesce), so editing just the dates can never wipe out a screenshot added earlier.
   const handleUpdateClientRenewalEvent = async (
     eventId: string,
-    patch: { completed_target_date: string; actual_renewal_date: string }
+    patch: { completed_target_date: string; actual_renewal_date: string; transferScreenshot?: File | null }
   ) => {
     if (!supabaseActive) {
       showNotification('Editing a renewal record requires a connected Supabase backend.', 'info');
       return;
     }
 
+    let screenshotPath: string | null = null;
+    if (patch.transferScreenshot) {
+      const existingEvent = clientRenewalEvents.find((e) => e.id === eventId);
+      screenshotPath = buildClientRenewalPaymentStoragePath(
+        existingEvent?.client_id || eventId,
+        eventId,
+        'screenshot',
+        patch.transferScreenshot.name
+      );
+      const { error: uploadError } = await supabase.storage
+        .from('client-renewal-payments')
+        .upload(screenshotPath, patch.transferScreenshot, { contentType: patch.transferScreenshot.type, upsert: true });
+      if (uploadError) {
+        console.error('Supabase renewal-event screenshot upload error:', uploadError);
+        throw uploadError;
+      }
+    }
+
     const { error } = await supabase.rpc('update_client_renewal_event', {
       p_event_id: eventId,
       p_completed_target_date: patch.completed_target_date,
       p_actual_renewal_date: patch.actual_renewal_date,
+      p_transfer_screenshot_path: screenshotPath,
     });
     if (error) {
       console.error('update_client_renewal_event error:', error);
@@ -7938,7 +7964,12 @@ export default function App() {
     setClientRenewalEvents((prev) =>
       prev.map((e) =>
         e.id === eventId
-          ? { ...e, completed_target_date: patch.completed_target_date, actual_renewal_date: patch.actual_renewal_date }
+          ? {
+              ...e,
+              completed_target_date: patch.completed_target_date,
+              actual_renewal_date: patch.actual_renewal_date,
+              ...(screenshotPath ? { transfer_screenshot_path: screenshotPath } : {}),
+            }
           : e
       )
     );
