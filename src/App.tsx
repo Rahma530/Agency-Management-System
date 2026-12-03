@@ -482,9 +482,32 @@ function useConsolidatedRealtimeSync(entries: RealtimeSyncEntry[], enabled: bool
       }
     };
 
+    // Debounce window (2026-12-03): runCoalescedRefresh above only dedupes refreshes that land
+    // WHILE one is already in flight — it does nothing for a burst of separate events that each
+    // arrive after the previous refetch already finished. 'users' is the table that exposed this:
+    // every employee's presence heartbeat (touch_last_seen RPC, every 3 min — see that effect's
+    // own comment) fires an unfiltered company-wide postgres_changes UPDATE on 'users', so with N
+    // employees online this client was doing up to N separate full `select('*')` refetches of the
+    // entire users table, often a few seconds apart (so each completed before the next started,
+    // never overlapping in-flight — the exact case runCoalescedRefresh can't catch). Confirmed via
+    // a Network-tab capture showing 6-7 back-to-back `users?select=*` requests on a tab that reads
+    // nothing from `users` itself. A short per-table debounce collapses any such burst into a
+    // single refetch fired DEBOUNCE_MS after the last event in the burst, for every table here —
+    // not just 'users' — since any table can see the same multi-user-editing pattern.
+    const DEBOUNCE_MS = 1500;
+    const debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
     const invalidate = (table: string, refresh: () => Promise<void>) => {
       if (isRecentSelfWrite(table)) return;
-      void runCoalescedRefresh(table, refresh);
+      const existing = debounceTimers.get(table);
+      if (existing) clearTimeout(existing);
+      debounceTimers.set(
+        table,
+        setTimeout(() => {
+          debounceTimers.delete(table);
+          void runCoalescedRefresh(table, refresh);
+        }, DEBOUNCE_MS)
+      );
     };
 
     // loadData() already fetched every one of these tables fresh right before this hook was
@@ -536,6 +559,8 @@ function useConsolidatedRealtimeSync(entries: RealtimeSyncEntry[], enabled: bool
     return () => {
       cancelled = true;
       stopPollingNow();
+      debounceTimers.forEach((timer) => clearTimeout(timer));
+      debounceTimers.clear();
       supabaseRaw.removeChannel(channel);
     };
     // entries is intentionally excluded: it's a fresh array literal built at the single call site
@@ -2234,6 +2259,49 @@ export default function App() {
       setUsers((data as UserRecord[]) || []);
     }
   }, []);
+
+  // Root fix (2026-12-03), not just the debounce added earlier the same day: 'users' was the one
+  // heavily-trafficked table in useConsolidatedRealtimeSync's list still wired to a full-table
+  // `refresh` only, with no `onPayload`. Every employee's presence heartbeat (touch_last_seen,
+  // every 3 min, unfiltered company-wide) was therefore making every OTHER connected client
+  // re-fetch all of `users` just to pick up one row's last_seen_at. The debounce only reduces how
+  // often that full refetch fires during a burst; this removes the full refetch itself, mirroring
+  // applyTaskRealtimeChange/applyClientRealtimeChange above exactly: fetch just the one changed
+  // row by id (or drop it locally on DELETE) instead of the whole table. refreshUsersTable above
+  // is kept only as the poll-tick fallback for while the realtime channel isn't SUBSCRIBED.
+  const applyUserRealtimeChange = useCallback(
+    async (payload: RealtimePostgresChangesPayload<Record<string, unknown>>): Promise<void> => {
+      if (!isSupabaseConfigured()) return;
+      const deletedId = (payload.old as { id?: string } | null)?.id;
+      const changedId = (payload.new as { id?: string } | null)?.id ?? deletedId;
+      if (!changedId) return;
+
+      if (payload.eventType === 'DELETE') {
+        setUsers((prev) => (prev.some((u) => u.id === deletedId) ? prev.filter((u) => u.id !== deletedId) : prev));
+        return;
+      }
+
+      const { data, error } = await supabaseRaw.from('users').select('*').eq('id', changedId).maybeSingle();
+      if (error) {
+        console.error('Failed to fetch the changed user; falling back to a full refresh:', error);
+        void refreshUsersTable();
+        return;
+      }
+
+      setUsers((prev) => {
+        const idx = prev.findIndex((u) => u.id === changedId);
+        if (!data) {
+          return idx === -1 ? prev : prev.filter((u) => u.id !== changedId);
+        }
+        const row = data as UserRecord;
+        if (idx === -1) return [...prev, row];
+        const next = prev.slice();
+        next[idx] = row;
+        return next;
+      });
+    },
+    [refreshUsersTable]
+  );
 
   // Real-time pilot (Task Board) — invalidate-then-refetch, same shape as refreshAssignments
   // above: the realtime effect below only ever calls this to re-run the exact same RLS-scoped
@@ -4684,7 +4752,7 @@ export default function App() {
       // 2026-11-14 — migrated off their own unconditional 20s polls (see this hook's call-site
       // comment above and refreshNotifications/refreshActivities/refreshUsersTable's own comment).
       { table: 'notifications', refresh: refreshNotifications },
-      { table: 'users', refresh: refreshUsersTable },
+      { table: 'users', refresh: refreshUsersTable, onPayload: applyUserRealtimeChange },
       { table: 'assignments', refresh: refreshAssignments },
       // Admin-only table (executive/head_of_technical) — refreshActivities itself no-ops for every
       // other role, same effective behavior as the old effect simply never running for them.
