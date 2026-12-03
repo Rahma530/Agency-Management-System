@@ -375,20 +375,33 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
 
   // Agents this viewer may act on behalf of / see: themselves, or (team lead) their direct
   // reports, or (management) everyone.
+  //
+  // Owner's 2026-12-03 report: an AM Team Lead only saw ONE of her agents here. Root cause:
+  // manager_id was only ever reliably populated for a single agent — the rest of the "Account
+  // Management" team had it left null — so the strict `manager_id === currentUser.id` check quietly
+  // excluded everyone else. Elsewhere in the app (DailyOperationsModule's own team-lead scoping)
+  // the same case is handled by ALSO matching on the shared team name, not manager_id alone, so
+  // this now does the same: manager_id stays the primary signal (future-proofing sub-team leads who
+  // should NOT see the whole department), with team equality as a fallback that covers every agent
+  // sharing this team lead's own team, whether or not manager_id was ever set for them.
   const visibleAgentIds = useMemo(() => {
     if (isManagement) return null; // null = no restriction
     if (isTeamLead) {
-      const reportIds = users.filter((u) => u.role === 'am_agent' && u.manager_id === currentUser.id).map((u) => u.id);
+      const reportIds = users
+        .filter((u) => u.role === 'am_agent' && (u.manager_id === currentUser.id || u.team === currentUser.team))
+        .map((u) => u.id);
       return new Set([currentUser.id, ...reportIds]);
     }
     return new Set([currentUser.id]);
-  }, [isManagement, isTeamLead, users, currentUser.id]);
+  }, [isManagement, isTeamLead, users, currentUser.id, currentUser.team]);
 
   const agentOptions = useMemo(() => {
     if (isManagement) return users.filter((u) => u.role === 'am_agent' || u.role === 'am_team_lead');
-    if (isTeamLead) return users.filter((u) => u.role === 'am_agent' && u.manager_id === currentUser.id);
+    if (isTeamLead) {
+      return users.filter((u) => u.role === 'am_agent' && (u.manager_id === currentUser.id || u.team === currentUser.team));
+    }
     return [];
-  }, [isManagement, isTeamLead, users, currentUser.id]);
+  }, [isManagement, isTeamLead, users, currentUser.id, currentUser.team]);
 
   // The AM Renewal client pool: every client this AM is responsible for right now (am_agent_id —
   // same scoping used everywhere else in the app, e.g. AMQueue/MyWorkHub), not only the ones they
