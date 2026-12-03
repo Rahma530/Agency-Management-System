@@ -25,12 +25,16 @@
 --     entries go with it — and returns their storage paths so the frontend can clean up Storage
 --     (SQL can delete the metadata row; it can't reach into Storage).
 --   - client_renewal_payments no longer has a direct-DELETE RLS policy; all deletes go through the
---     new delete_client_renewal_payment RPC, which deletes the one payment row, and — only once NO
---     payment rows remain for that (client_id, renewal_sequence) — also deletes the matching
---     confirmed event and recomputes renewal_history_count the same way
---     delete_client_renewal_event always has. Deleting one of several installment payments toward
---     an already-confirmed cycle leaves that cycle confirmed, as before; deleting the last/only one
---     un-confirms it.
+--     new delete_client_renewal_payment RPC. Owner's 2026-12-03 clarification on what "un-confirm"
+--     should actually mean here: a client paying their renewal in installments is already renewed
+--     — active, services running — from the moment the FIRST installment lands; a second or third
+--     installment toward that same agreed deal is just completing it, not a separate confirmation
+--     of its own. So deleting a LATER installment must only reduce the amount on record (never
+--     touch the event or renewal_history_count); only deleting the FIRST payment recorded for that
+--     cycle — the one that actually confirmed it — un-confirms it, and does so completely: every
+--     other payment still sitting under that same cycle is cascade-deleted with it (there is
+--     nothing left for them to be "toward" once the renewal they confirmed no longer exists),
+--     mirroring delete_client_renewal_event's own cascade from the event side.
 --
 -- This does NOT retroactively fix the two already-corrupted clients from the owner's report — that
 -- needs a one-off data decision (which of several confirmed renewals were real vs. test) that only
@@ -121,21 +125,24 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_caller_id        text := public.app_user_id();
-  v_caller_role      text := public.app_user_role();
-  v_client_id        text;
-  v_sequence         integer;
-  v_am_agent_id      text;
-  v_remaining_count  integer;
-  v_event_deleted    boolean := false;
-  v_new_max          integer;
-  v_new_history_count integer;
+  v_caller_id            text := public.app_user_id();
+  v_caller_role          text := public.app_user_role();
+  v_client_id            text;
+  v_sequence             integer;
+  v_created_at           timestamptz;
+  v_am_agent_id          text;
+  v_earliest_created_at  timestamptz;
+  v_is_first_payment     boolean;
+  v_event_deleted        boolean := false;
+  v_new_max              integer;
+  v_new_history_count    integer;
+  v_removed_paths        text[];
 begin
   if auth.uid() is null or v_caller_id is null or v_caller_role is null then
     raise exception 'You must be signed in as a KMS employee to delete a renewal payment.';
   end if;
 
-  select p.client_id, p.renewal_sequence into v_client_id, v_sequence
+  select p.client_id, p.renewal_sequence, p.created_at into v_client_id, v_sequence, v_created_at
   from public.client_renewal_payments p
   where p.id = p_payment_id
   for update;
@@ -151,17 +158,33 @@ begin
     raise exception 'You do not have permission to delete this payment record.';
   end if;
 
-  delete from public.client_renewal_payments where id = p_payment_id;
+  -- Is this the FIRST payment recorded for this exact cycle — the one that actually confirmed
+  -- it? Only that one un-confirms the renewal when deleted; a later installment toward the same
+  -- already-confirmed deal must only shrink the amount on record. Decided before deleting this
+  -- row, against every payment currently on this cycle (this row included).
+  select min(p.created_at) into v_earliest_created_at
+  from public.client_renewal_payments p
+  where p.client_id = v_client_id and p.renewal_sequence = v_sequence;
 
-  select count(*) into v_remaining_count
-  from public.client_renewal_payments
-  where client_id = v_client_id and renewal_sequence = v_sequence;
+  v_is_first_payment := (v_earliest_created_at = v_created_at);
 
-  -- Only once every payment for this exact cycle is gone does the cycle itself stop being
-  -- "confirmed" — deleting one of several installments toward an already-confirmed renewal must
-  -- leave that renewal confirmed (same as before this migration); deleting the last/only one
-  -- un-confirms it, same reconciliation delete_client_renewal_event already does.
-  if v_remaining_count = 0 then
+  if v_is_first_payment then
+    -- Cancels the whole cycle, not just this row: any other installment still sitting under this
+    -- same sequence has nothing left to be "toward" once the payment that confirmed the renewal
+    -- is gone, so it's cascade-deleted too — same as delete_client_renewal_event's own cascade
+    -- from the event side. Collect every Storage path first (this RPC can delete the metadata
+    -- rows, not the Storage objects — that's the frontend's job, same split as elsewhere).
+    select array_remove(
+             array_agg(p.transfer_screenshot_path) || array_agg(p.new_contract_path),
+             null
+           )
+    into v_removed_paths
+    from public.client_renewal_payments p
+    where p.client_id = v_client_id and p.renewal_sequence = v_sequence;
+
+    delete from public.client_renewal_payments
+    where client_id = v_client_id and renewal_sequence = v_sequence;
+
     delete from public.client_renewal_events
     where client_id = v_client_id and renewal_sequence = v_sequence;
     if found then
@@ -177,11 +200,17 @@ begin
     update public.clients
        set renewal_history_count = v_new_history_count
      where id = v_client_id;
+  else
+    -- A later installment: remove only this one row. The confirmed cycle, its event, and
+    -- renewal_history_count are all left exactly as they are — the amount on record simply goes
+    -- down (paidForCycle in ClientRenewalsPage.tsx sums whatever payments remain).
+    delete from public.client_renewal_payments where id = p_payment_id;
   end if;
 
   return jsonb_build_object(
     'event_deleted', v_event_deleted,
-    'new_renewal_history_count', v_new_history_count
+    'new_renewal_history_count', v_new_history_count,
+    'removed_payment_paths', coalesce(to_jsonb(v_removed_paths), '[]'::jsonb)
   );
 end;
 $$;
