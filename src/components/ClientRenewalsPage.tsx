@@ -1486,14 +1486,32 @@ const AnchoredPopover: React.FC<{
   onClose: () => void;
   children: React.ReactNode;
 }> = ({ width = 340, title, onClose, children }) => {
+  // Owner's 2026-12-03 request: this modal needs to read cleanly on every device, not just
+  // desktop. Two fixes: (1) a dim backdrop, so the table behind it isn't still fully visible and
+  // visually competing with the modal's own content — that's what made it look cluttered/
+  // unpolished before; (2) an explicit close button, since "tap anywhere outside" isn't always
+  // obvious or easy to reach on a touch screen. w-full + p-4 outer padding + maxWidth together
+  // already make this shrink to fit small screens rather than overflowing them.
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-black/60 backdrop-blur-[2px]"
+      onClick={onClose}
+    >
       <div
         className="rounded-2xl border border-stone-700/50 bg-stone-900 shadow-2xl flex flex-col max-h-[90vh] w-full"
         style={{ maxWidth: width }}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="text-sm font-bold text-stone-200 px-4 pt-4 pb-2 shrink-0">{title}</h3>
+        <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-2 shrink-0">
+          <h3 className="text-sm font-bold text-stone-200">{title}</h3>
+          <button
+            onClick={onClose}
+            aria-label="Close"
+            className="p-1 rounded-lg text-stone-400 hover:text-stone-200 hover:bg-stone-800/60 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
         <div className="px-4 pb-4 space-y-3 overflow-y-auto">{children}</div>
       </div>
     </div>
@@ -2177,22 +2195,27 @@ const ClientRenewalDetailsPopover: React.FC<{
   );
 
   return (
-    <AnchoredPopover anchor={anchor} width={400} title={`${client.name} — Full Details`} onClose={onClose}>
-      <div className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-2 mb-2">
-        <span className="text-stone-400">Company</span>
-        <span className="text-stone-200 font-semibold">{getClientCompanyLabel(client.company)}</span>
-      </div>
-
-      <div className="flex items-center justify-between gap-2 text-xs bg-black/20 rounded-lg px-2.5 py-2 mb-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <FileSignature className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+    <AnchoredPopover anchor={anchor} width={440} title={`${client.name} — Full Details`} onClose={onClose}>
+      {/* Client-level summary card: company badge + the one real contract — both stay the same
+          across every renewal below, so they're shown once here rather than repeated per entry. */}
+      <div className="rounded-lg bg-black/20 divide-y divide-stone-800/60 text-xs">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+          <span className="text-stone-500 text-[10px] uppercase tracking-wide">Company</span>
+          <span className="px-2 py-0.5 rounded-full bg-purple-700/20 text-purple-300 font-semibold text-[11px]">
+            {getClientCompanyLabel(client.company)}
+          </span>
+        </div>
+        <div className="px-2.5 py-2">
+          <span className="text-stone-500 text-[10px] uppercase tracking-wide block mb-1.5">Contract</span>
           {latestContract ? (
-            <>
+            <div className="flex items-center gap-2 min-w-0">
               <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={40} />
-              <span className="text-stone-300 truncate">{latestContract.filename}</span>
-            </>
+              <span className="text-stone-300 truncate flex-1 min-w-0">{latestContract.filename}</span>
+            </div>
           ) : (
-            <span className="text-amber-400/90">No contract on file for this client</span>
+            <span className="text-amber-400/90 flex items-center gap-1.5">
+              <FileSignature className="w-3.5 h-3.5 shrink-0" /> No contract on file for this client
+            </span>
           )}
         </div>
       </div>
@@ -2200,46 +2223,52 @@ const ClientRenewalDetailsPopover: React.FC<{
       {merged.length === 0 ? (
         <p className="text-xs text-stone-500">No renewals confirmed yet for this client.</p>
       ) : (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           {merged.map((entry) => {
             const durationLabel = entry.durationMonths
               ? DURATION_OPTIONS.find((d) => d.value === entry.durationMonths)?.label || `${entry.durationMonths} months`
               : 'Not recorded';
             return (
-              <div key={entry.sequence} className="bg-black/20 rounded-lg px-2.5 py-2 text-xs space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-stone-300 font-semibold">Renewal #{entry.sequence}</span>
-                  <span className="text-stone-400 font-mono">{entry.date || '—'}</span>
+              <div key={entry.sequence} className="rounded-lg bg-black/20 px-2.5 py-2.5 text-xs">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="px-1.5 py-0.5 rounded-md bg-stone-800 text-stone-200 font-semibold text-[11px]">
+                    Renewal #{entry.sequence}
+                  </span>
+                  <span className="text-stone-400 font-mono text-[11px]">{entry.date || '—'}</span>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 text-stone-400">
+                <div className="grid grid-cols-2 gap-2 mb-2">
                   <div>
-                    Duration: <span className="text-stone-300">{durationLabel}</span>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Duration</div>
+                    <div className="text-stone-200">{durationLabel}</div>
                   </div>
                   <div>
-                    Paid To:{' '}
-                    <span className="text-stone-300">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Paid To</div>
+                    <div className="text-stone-200">
                       {entry.paymentChannel ? PAYMENT_CHANNEL_LABELS[entry.paymentChannel] : 'Not recorded'}
-                    </span>
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <span className="text-stone-400">Invoice (transfer screenshot): </span>
-                  {entry.screenshotPath ? (
-                    <div className="mt-1">
+                {/* Thumbnail + caption pairs, same convention Payment History already uses for
+                    Transfer/Contract previews — keeps this readable on a narrow phone screen
+                    instead of long inline labels that wrap awkwardly. */}
+                <div className="flex items-start gap-3 flex-wrap">
+                  <div className="flex flex-col items-center gap-1">
+                    {entry.screenshotPath ? (
                       <InlineFilePreview url={screenshotUrls[entry.screenshotPath] || ''} alt="Transfer screenshot" size={56} />
+                    ) : (
+                      <div className="w-14 h-14 rounded-lg bg-stone-900/60 border border-dashed border-stone-700 flex items-center justify-center">
+                        <span className="text-amber-400/80 text-[9px] text-center px-1">Not recorded</span>
+                      </div>
+                    )}
+                    <span className="text-[9px] text-stone-500">Invoice</span>
+                  </div>
+                  {entry.newContractPath && (
+                    <div className="flex flex-col items-center gap-1">
+                      <InlineFilePreview url={perEntryContractUrls[entry.newContractPath] || ''} alt="Contract uploaded with this renewal" size={56} />
+                      <span className="text-[9px] text-stone-500">New contract</span>
                     </div>
-                  ) : (
-                    <span className="text-amber-400/80">Not recorded</span>
                   )}
                 </div>
-                {entry.newContractPath && (
-                  <div>
-                    <span className="text-stone-400">Contract uploaded with this renewal: </span>
-                    <div className="mt-1">
-                      <InlineFilePreview url={perEntryContractUrls[entry.newContractPath] || ''} alt="Contract" size={56} />
-                    </div>
-                  </div>
-                )}
               </div>
             );
           })}
