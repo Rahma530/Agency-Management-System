@@ -219,6 +219,8 @@ interface ClientRenewalsPageProps {
       amountPaid: number;
       paymentChannel: RenewalPaymentChannel;
       renewalDurationMonths: 1 | 3 | 6 | 12;
+      transferScreenshot?: File | null;
+      newContract?: File | null;
     }
   ) => Promise<void>;
   onDeleteRenewalPayment: (paymentId: string) => Promise<void>;
@@ -1125,13 +1127,22 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         <PaymentHistoryPopover
           client={paymentHistoryClient}
           payments={clientRenewalPayments.filter((p) => p.client_id === paymentHistoryClient.id)}
+          existingContracts={clientContracts.filter((c) => c.client_id === paymentHistoryClient.id)}
           anchor={popoverAnchor}
           initialEditPaymentId={pendingEditPaymentId}
           onClose={() => {
             setPaymentHistoryClientId(null);
             setPendingEditPaymentId(null);
           }}
-          onUpdate={onUpdateRenewalPayment}
+          onUpdate={async (paymentId, patch) => {
+            // Owner's 2026-12-03 request: replacing a payment's contract while editing it must
+            // also land on Client Dashboard (client_contracts) — same dual-write pattern as
+            // Record Payment and the Renewal History edit above.
+            if (patch.newContract) {
+              await onUploadClientContract(paymentHistoryClient.id, patch.newContract);
+            }
+            await onUpdateRenewalPayment(paymentId, patch);
+          }}
           onDelete={onDeleteRenewalPayment}
         />
       )}
@@ -1695,6 +1706,10 @@ const RenewalHistoryPopover: React.FC<{
 const PaymentHistoryPopover: React.FC<{
   client: ClientRecord;
   payments: ClientRenewalPaymentRecord[];
+  // Owner's 2026-12-03 request: editing an already-logged payment must also let the AM replace
+  // its contract, same "keep existing / upload new" choice used elsewhere — needs the client's
+  // real contracts from Client Dashboard, same as RecordPaymentPopover/RenewalHistoryPopover.
+  existingContracts: ClientContractRecord[];
   anchor: { x: number; y: number };
   // Set only when the Renewals table row's own Edit button (ACTIONS column) opened this popover,
   // to pre-focus editing on that specific payment instead of landing on the plain list — owner's
@@ -1708,16 +1723,36 @@ const PaymentHistoryPopover: React.FC<{
       amountPaid: number;
       paymentChannel: RenewalPaymentChannel;
       renewalDurationMonths: 1 | 3 | 6 | 12;
+      transferScreenshot?: File | null;
+      newContract?: File | null;
     }
   ) => Promise<void>;
   onDelete: (paymentId: string) => Promise<void>;
-}> = ({ client, payments, anchor, initialEditPaymentId, onClose, onUpdate, onDelete }) => {
+}> = ({ client, payments, existingContracts, anchor, initialEditPaymentId, onClose, onUpdate, onDelete }) => {
   const initialPayment = initialEditPaymentId ? payments.find((p) => p.id === initialEditPaymentId) : undefined;
   const [editingId, setEditingId] = useState<string | null>(initialPayment ? initialPayment.id : null);
   const [valueInput, setValueInput] = useState(initialPayment ? String(initialPayment.renewal_value) : '');
   const [paidInput, setPaidInput] = useState(initialPayment ? String(initialPayment.amount_paid) : '');
   const [channelInput, setChannelInput] = useState<RenewalPaymentChannel>(initialPayment?.payment_channel ?? 'kesra');
   const [durationInput, setDurationInput] = useState<1 | 3 | 6 | 12>(initialPayment?.renewal_duration_months ?? 1);
+  // Owner's 2026-12-03 request: Edit here must also let the AM replace a wrong/missing transfer
+  // screenshot or contract — both optional (leaving them blank on Save keeps whatever is already
+  // attached, same coalesce pattern as the Renewal History edit).
+  const [screenshot, setScreenshot] = useState<File | null>(null);
+  const screenshotPreviewUrl = useMemo(() => (screenshot ? URL.createObjectURL(screenshot) : ''), [screenshot]);
+  useEffect(() => {
+    return () => {
+      if (screenshotPreviewUrl) URL.revokeObjectURL(screenshotPreviewUrl);
+    };
+  }, [screenshotPreviewUrl]);
+  const latestContract = useMemo(
+    () => existingContracts.slice().sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))[0] ?? null,
+    [existingContracts]
+  );
+  const hasExistingContract = !!latestContract;
+  const [contractChoice, setContractChoice] = useState<'keep' | 'new'>(hasExistingContract ? 'keep' : 'new');
+  const [newContract, setNewContract] = useState<File | null>(null);
+  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -1785,8 +1820,71 @@ const PaymentHistoryPopover: React.FC<{
                     ))}
                   </select>
                 </label>
+
+                <div>
+                  <p className="text-stone-400 mb-1">
+                    Transfer Screenshot {payment.transfer_screenshot_path ? '(already attached — pick a file to replace it)' : '(none on file yet)'}
+                  </p>
+                  {payment.transfer_screenshot_path && !screenshot && (
+                    <InlineFilePreview url={previewUrls[payment.transfer_screenshot_path] || ''} alt="Transfer screenshot" size={64} />
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    onChange={(e) => setScreenshot(e.target.files?.[0] || null)}
+                    className="w-full mt-1 text-stone-300"
+                  />
+                  {screenshot && (
+                    <div className="mt-1">
+                      <InlineFilePreview url={screenshotPreviewUrl} mimeType={screenshot.type} alt="New transfer screenshot preview" size={64} />
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <p className="text-stone-400 mb-1 flex items-center gap-1">
+                    <FileSignature className="w-3.5 h-3.5" /> Contract
+                  </p>
+                  {hasExistingContract ? (
+                    <div className="flex items-center gap-4 text-stone-300">
+                      <label className="flex items-center gap-1.5">
+                        <input type="radio" checked={contractChoice === 'keep'} onChange={() => setContractChoice('keep')} />
+                        Keep existing contract
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <input type="radio" checked={contractChoice === 'new'} onChange={() => setContractChoice('new')} />
+                        Upload a new contract
+                      </label>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-amber-400/90">No contract on file for this client on Client Dashboard — upload one below; it will be saved there too.</p>
+                  )}
+                  {contractChoice === 'keep' && latestContract && (
+                    <div className="mt-2 flex items-center gap-2">
+                      <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={48} />
+                      <span className="text-[11px] text-stone-400">{latestContract.filename}</span>
+                    </div>
+                  )}
+                  {contractChoice === 'new' && (
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf,.doc,.docx"
+                      onChange={(e) => setNewContract(e.target.files?.[0] || null)}
+                      className="w-full mt-2 text-stone-300"
+                    />
+                  )}
+                </div>
+
                 <div className="flex items-center justify-end gap-2">
-                  <button onClick={() => setEditingId(null)} className="px-2.5 py-1 rounded-lg text-stone-300 bg-stone-800/60">
+                  <button
+                    onClick={() => {
+                      setEditingId(null);
+                      setScreenshot(null);
+                      setContractChoice(hasExistingContract ? 'keep' : 'new');
+                      setNewContract(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-stone-300 bg-stone-800/60"
+                  >
                     Cancel
                   </button>
                   <button
@@ -1802,6 +1900,10 @@ const PaymentHistoryPopover: React.FC<{
                         setError('Amount paid must be a positive amount.');
                         return;
                       }
+                      if (contractChoice === 'new' && !newContract) {
+                        setError(hasExistingContract ? 'Please choose a new contract file, or switch back to "Keep existing contract".' : 'A contract file is required — this client has none on file yet.');
+                        return;
+                      }
                       setError('');
                       setBusyId(payment.id);
                       try {
@@ -1810,8 +1912,12 @@ const PaymentHistoryPopover: React.FC<{
                           amountPaid: paidNum,
                           paymentChannel: channelInput,
                           renewalDurationMonths: durationInput,
+                          transferScreenshot: screenshot,
+                          newContract: contractChoice === 'new' ? newContract : null,
                         });
                         setEditingId(null);
+                        setScreenshot(null);
+                        setNewContract(null);
                       } catch (err) {
                         setError(err instanceof Error ? err.message : 'Could not save this payment record.');
                       } finally {
@@ -1858,6 +1964,9 @@ const PaymentHistoryPopover: React.FC<{
                       setPaidInput(String(payment.amount_paid));
                       setChannelInput(payment.payment_channel);
                       setDurationInput(payment.renewal_duration_months);
+                      setScreenshot(null);
+                      setContractChoice(hasExistingContract ? 'keep' : 'new');
+                      setNewContract(null);
                       setError('');
                     }}
                     className="px-2 py-1 rounded-lg text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
