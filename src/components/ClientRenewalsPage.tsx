@@ -45,7 +45,7 @@ import {
 import { getClientServices, getClientCustomServices, SERVICE_LABELS, CLIENT_SERVICE_OPTIONS } from '../lib/clientServices';
 import { splitClientServices } from '../lib/clientServices';
 import { supabase } from '../lib/supabase';
-import { getClientCompanyLabel } from '../lib/clientCompany';
+import { getClientCompanyLabel, CLIENT_COMPANY_OPTIONS, ClientCompanyId } from '../lib/clientCompany';
 
 // Same private-bucket + signed-URL pattern as ClientContractsPanel.tsx/TaskAttachmentList.tsx —
 // short-lived (5 min) signed URLs, never a permanent public link, fetched client-side for
@@ -270,6 +270,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [agentFilter, setAgentFilter] = useState<string>('');
   const [serviceFilter, setServiceFilter] = useState<ServiceType | ''>('');
   const [durationFilter, setDurationFilter] = useState<1 | 3 | 6 | 12 | ''>('');
+  // Owner's 2026-12-03 request: filter the Due/Achievements list by which sibling company
+  // (Kesra/Fast Growth/Top Rate — clients.company, see lib/clientCompany.ts) the client belongs
+  // to — same pattern as the existing Service/Duration filters.
+  const [companyFilter, setCompanyFilter] = useState<ClientCompanyId | ''>('');
   // "Due" no longer means "this calendar month" — the AM picks the period by hand (owner's
   // 2026-11-19 request: "we're the ones who decide the period"). Starts pre-filled to the current
   // month purely as a convenient default, never re-derived after that.
@@ -436,6 +440,9 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const matchesDurationFilter = (client: ClientRecord) =>
     !durationFilter || effectiveDurationMonths(client) === durationFilter;
 
+  const matchesCompanyFilter = (client: ClientRecord) =>
+    !companyFilter || client.company === companyFilter;
+
   // "Due": not yet renewed this cycle, and (when the AM has set one) within the manually-picked
   // date range — an empty bound means that side is unrestricted.
   const dueClients = useMemo(() => {
@@ -444,15 +451,17 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       if (!c.renewal_date) return false;
       if (dueDateFrom && c.renewal_date < dueDateFrom) return false;
       if (dueDateTo && c.renewal_date > dueDateTo) return false;
-      return matchesServiceFilter(c) && matchesDurationFilter(c);
+      return matchesServiceFilter(c) && matchesDurationFilter(c) && matchesCompanyFilter(c);
     });
-  }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter, dueDateFrom, dueDateTo]);
+  }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter, companyFilter, dueDateFrom, dueDateTo]);
 
   // "Achievements": everything already renewed this cycle — full or partial payment, owner's own
   // rule — with no date restriction, since this tab is the completed record, not a working queue.
   const achievedClients = useMemo(() => {
-    return amRenewalClients.filter((c) => hasCyclePayment(c) && matchesServiceFilter(c) && matchesDurationFilter(c));
-  }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter]);
+    return amRenewalClients.filter(
+      (c) => hasCyclePayment(c) && matchesServiceFilter(c) && matchesDurationFilter(c) && matchesCompanyFilter(c)
+    );
+  }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter, companyFilter]);
 
   const rows = activeSubTab === 'due' ? dueClients : activeSubTab === 'achievements' ? achievedClients : [];
 
@@ -711,6 +720,18 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           >
             <option value="">All Durations</option>
             {DURATION_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={companyFilter}
+            onChange={(e) => setCompanyFilter(e.target.value as ClientCompanyId | '')}
+            className="px-2.5 py-1.5 rounded-lg text-xs bg-stone-900/50 border border-stone-700/50 text-stone-200 focus:outline-none focus:ring-1 focus:ring-purple-500/50"
+          >
+            <option value="">All Companies</option>
+            {CLIENT_COMPANY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
