@@ -970,23 +970,27 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clearSignal]);
 
-  // Redesigned 2026-11-07 per the owner's direct feedback: AI Summary is now the ONE place
-  // wording improvement and structuring both happen — replacing the old CAMPAIGN_SUMMARY-based
-  // per-line rephrase entirely — and export (exportPdf/exportHtml above) stays a pure, no-AI
-  // render of whatever this saves. onRequestAiSummary/onGroupWorkItems's underlying CAMPAIGN_SUMMARY
-  // wiring (ReportsHub.tsx's requestDraftAiSummary/generateComparisonForSummary) is intentionally
-  // left in place but no longer called from here — same "hidden, not deleted" posture as exportPdf
-  // below, in case this needs to be revisited.
+  // Redesigned 2026-11-07 per the owner's direct feedback: AI Summary is the ONE place wording
+  // improvement and structuring both happen — replacing the old CAMPAIGN_SUMMARY-based per-line
+  // rephrase entirely — and export (exportPdf/exportHtml above) stays a pure, no-AI render of
+  // whatever this saves. onRequestAiSummary/onGroupWorkItems's underlying CAMPAIGN_SUMMARY wiring
+  // (ReportsHub.tsx's requestDraftAiSummary/generateComparisonForSummary) is intentionally left in
+  // place but no longer called from here — same "hidden, not deleted" posture as exportPdf below,
+  // in case this needs to be revisited.
   //
-  // Every click starts from the live original source records under fetchSourceManifest's own RLS
-  // checks — never reads draftText, report_content_versions, or a prior summary — then composes
-  // the exact same raw, un-rephrased sections composeManifestContent/buildPreview already produce
-  // (preserving whatever "Group similar entries" grouping is currently active), and sends THOSE to
-  // the STRUCTURED_CLIENT_REPORT AI task. Its JSON response is serialized straight into the new
-  // draft text (structuredReportText.ts's serializeStructuredReportText) — a normal, hand-editable
-  // string like any other draft, just with new section headings (Executive Summary/Work by
-  // Date/Upcoming Work, plus the original per-service headings) instead of the old ones. See that
-  // file's header comment for how export later detects and renders this shape.
+  // Revised 2026-12-03 per the owner's direct feedback: AI Summary now reads the CURRENT draftText
+  // — including any manual wording edits already made in the box — and sends that to the AI to
+  // improve and restructure, instead of discarding draftText and rebuilding fresh from the raw,
+  // unedited source records (the 2026-11-07 behavior). parseReportContentIntoParagraphs
+  // (pdfExport.ts) is deliberately built to tolerate hand-edited text: if its shape still matches
+  // composeManifestContent's section/heading layout it recovers the real headings, and otherwise
+  // it falls back to one plain section holding the whole text untouched — either way nothing is
+  // silently dropped. The result still replaces draftText afterward
+  // (structuredReportText.ts's serializeStructuredReportText) — a normal, hand-editable string
+  // like any other draft, just with new section headings (Executive Summary/Work by Date/Upcoming
+  // Work, plus the original per-service headings) — so the one-step Undo button above remains the
+  // safety net; the old confirm() prompt is gone since this no longer discards anything the owner
+  // hasn't already seen go into the box.
   //
   // Added 2026-11-07, after a production report with a task-attachment screenshot consistently
   // timed out even after STRUCTURED_REPORT_TIMEOUT_MS (App.tsx) was raised to 60s, while reports
@@ -1044,26 +1048,13 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
 
   const requestAiSummary = async () => {
     if (!onGenerateStructuredReport || !selectedReport || busy) return;
-    if (hasUnsavedChanges && !window.confirm('Replace the current draft text with the AI Summary? Your unsaved manual edits will be lost.')) return;
+    if (!draftText.trim()) {
+      setMessage('Nothing to summarize yet — pull sources into the draft first.');
+      return;
+    }
     setBusy(true);
     setMessage(null);
     try {
-      const manifest = await fetchSourceManifest();
-      if (!manifest) return;
-      const attachmentLinksByTask = await fetchTaskAttachmentLinks(
-        manifest.sources.filter((source) => source.source_kind === 'daily_log').flatMap(linkedTaskIdsOf)
-      );
-      const creativeSubject = !!selectedSubject && isCreativeReportSubject(selectedSubject);
-      const composed = composeManifestContent(
-        manifest,
-        creatorNote,
-        names,
-        creativeSubject,
-        attachmentLinksByTask,
-        activeWorkLogGroups,
-        workLogServiceGrouping,
-        effectiveScopeType === 'employee'
-      );
       const subjectName = selectedReport.scope_type === 'employee'
         ? (names.get(selectedReport.subject_user_id || '') || 'Employee')
         : (clientDisplayNameOverride.trim() || clients.find((client) => client.id === selectedReport.client_id)?.name || 'Client');
@@ -1071,7 +1062,9 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       const reportTypeLabel = reportGranularity
         ? resolveReportTypeLabelForGranularity(reportGranularity)
         : resolveReportTypeLabel(selectedReport.period || '');
-      const rawSections = parseReportContentIntoParagraphs(composed).map((p) => ({
+      // Reads the CURRENT draftText (manual edits included), not a freshly-recomposed manifest —
+      // see the 2026-12-03 comment above requestAiSummary's declaration for why.
+      const rawSections = parseReportContentIntoParagraphs(draftText).map((p) => ({
         heading: p.heading === 'Final Report' ? reportTypeLabel : p.heading,
         body: p.body,
       }));
@@ -1087,8 +1080,7 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       // history yet" this state already documents) so a later Group click starts clean from
       // whatever fresh sources it pulls, rather than silently reusing a now-stale grouping.
       setDraftTextWithUndo(serializeStructuredReportText(restoredResult), undefined);
-      setPreviewManifest(null);
-      setMessage('AI Summary inserted into the draft, restructured into sections. Save a version to keep it.');
+      setMessage('AI Summary improved and restructured the current draft. Save a version to keep it, or use Undo above to go back.');
     } finally {
       setBusy(false);
     }
