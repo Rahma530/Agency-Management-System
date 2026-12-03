@@ -341,21 +341,50 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     });
   }, [clients, visibleAgentIds, agentFilter]);
 
+  // Owner's 2026-12-03 report: this page felt slow to load even with a small visible client
+  // count. The cause: paidForCycle/hasCyclePayment/latestDuration (called once per ROW, on every
+  // render) were each re-scanning clientRenewalPayments — company-wide, not just this AM's
+  // clients — from scratch with .filter()/.some(). That cost scales with the TOTAL number of
+  // payments across the whole system, not with how many rows are actually on screen, which is
+  // exactly why it stayed slow even though "the count isn't big" from this AM's own point of
+  // view. Indexed once here instead (grouped by client_id), so every row's lookup is O(1) against
+  // this map rather than O(total payments) against the raw array. Same fix applied to
+  // clientContracts below (contractsByClientId) for the same reason.
+  const paymentsByClientId = useMemo(() => {
+    const map = new Map<string, ClientRenewalPaymentRecord[]>();
+    for (const p of clientRenewalPayments) {
+      const list = map.get(p.client_id);
+      if (list) list.push(p);
+      else map.set(p.client_id, [p]);
+    }
+    return map;
+  }, [clientRenewalPayments]);
+
+  const contractsByClientId = useMemo(() => {
+    const map = new Map<string, ClientContractRecord[]>();
+    for (const c of clientContracts) {
+      const list = map.get(c.client_id);
+      if (list) list.push(c);
+      else map.set(c.client_id, [c]);
+    }
+    return map;
+  }, [clientContracts]);
+
   const paidForCycle = (client: ClientRecord) => {
     const seq = cycleSequence(client);
-    return clientRenewalPayments
-      .filter((p) => p.client_id === client.id && p.renewal_sequence === seq)
+    return (paymentsByClientId.get(client.id) || [])
+      .filter((p) => p.renewal_sequence === seq)
       .reduce((sum, p) => sum + p.amount_paid, 0);
   };
 
   const hasCyclePayment = (client: ClientRecord) => {
     const seq = cycleSequence(client);
-    return clientRenewalPayments.some((p) => p.client_id === client.id && p.renewal_sequence === seq);
+    return (paymentsByClientId.get(client.id) || []).some((p) => p.renewal_sequence === seq);
   };
 
   const latestDuration = (client: ClientRecord): 1 | 3 | 6 | 12 | null => {
-    const payments = clientRenewalPayments
-      .filter((p) => p.client_id === client.id)
+    const payments = (paymentsByClientId.get(client.id) || [])
+      .slice()
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     return payments[0]?.renewal_duration_months ?? null;
   };
@@ -534,7 +563,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   };
 
   const renderRowActions = (client: ClientRecord) => {
-    const clientPayments = clientRenewalPayments.filter((p) => p.client_id === client.id);
+    const clientPayments = paymentsByClientId.get(client.id) || [];
     const lastPayment =
       clientPayments.length > 0
         ? clientPayments.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
@@ -864,7 +893,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       {renewalValue != null ? renewalValue.toLocaleString() : '—'}
                     </td>
                     <td className="p-3.5 text-emerald-400 font-mono">
-                      {clientRenewalPayments.some((p) => p.client_id === client.id) ? (
+                      {(paymentsByClientId.get(client.id)?.length ?? 0) > 0 ? (
                         <button
                           onClick={(e) => {
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -962,7 +991,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                   <div>
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Paid</div>
                     <div className="text-emerald-400 font-mono">
-                      {clientRenewalPayments.some((p) => p.client_id === client.id) ? (
+                      {(paymentsByClientId.get(client.id)?.length ?? 0) > 0 ? (
                         <button
                           onClick={(e) => {
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -1074,7 +1103,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       {paymentClient && (
         <RecordPaymentPopover
           client={paymentClient}
-          existingContracts={clientContracts.filter((c) => c.client_id === paymentClient.id)}
+          existingContracts={contractsByClientId.get(paymentClient.id) || []}
           anchor={popoverAnchor}
           onClose={() => setPaymentClientId(null)}
           onSubmit={async (input) => {
@@ -1107,7 +1136,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         <RenewalHistoryPopover
           client={historyClient}
           events={clientRenewalEventsByClientId[historyClient.id] || []}
-          existingContracts={clientContracts.filter((c) => c.client_id === historyClient.id)}
+          existingContracts={contractsByClientId.get(historyClient.id) || []}
           anchor={popoverAnchor}
           onClose={() => setHistoryClientId(null)}
           onUpdate={async (eventId, patch) => {
@@ -1126,8 +1155,8 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       {paymentHistoryClient && (
         <PaymentHistoryPopover
           client={paymentHistoryClient}
-          payments={clientRenewalPayments.filter((p) => p.client_id === paymentHistoryClient.id)}
-          existingContracts={clientContracts.filter((c) => c.client_id === paymentHistoryClient.id)}
+          payments={paymentsByClientId.get(paymentHistoryClient.id) || []}
+          existingContracts={contractsByClientId.get(paymentHistoryClient.id) || []}
           anchor={popoverAnchor}
           initialEditPaymentId={pendingEditPaymentId}
           onClose={() => {
