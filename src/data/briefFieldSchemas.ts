@@ -67,6 +67,9 @@ export function groupBriefFieldSchemas(rows: BriefFieldSchemaRow[]): Record<Serv
     // see BriefFieldSchemaEditor.tsx's SERVICE_LABELS comment). No brief_field_schemas row is ever
     // created with this service_type since BriefTemplatesModule never offers it as editable.
     graphic_design: [],
+    // Same reasoning for 'moderation' (2026-12-03 owner decision — promoted to a real ServiceType
+    // with no brief/report role requested). No brief template, same as graphic_design.
+    moderation: [],
   };
   const sorted = [...rows].sort((a, b) => a.sort_order - b.sort_order);
   for (const row of sorted) {

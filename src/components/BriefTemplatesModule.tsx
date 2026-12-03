@@ -15,6 +15,9 @@ const SERVICE_ICONS: Record<ServiceType, React.ReactNode> = {
   // decision — it has no brief template of its own to edit; see SERVICE_LABELS' own comment in
   // BriefFieldSchemaEditor.tsx). Present only to satisfy Record<ServiceType, React.ReactNode>.
   graphic_design: <Image className="w-4 h-4" />,
+  // Same reasoning (2026-12-03): 'moderation' also has no brief template, so it's absent from
+  // SERVICE_ORDER too. Present only to satisfy Record<ServiceType, React.ReactNode>.
+  moderation: <ClipboardList className="w-4 h-4" />,
 };
 
 const SERVICE_ORDER: ServiceType[] = ['seo', 'media_buying', 'social_media', 'interface', 'creation', 'branding'];

@@ -19,6 +19,8 @@
 // countable services either, in both the old and new formula.
 // 'branding' (الهوية البصرية) — owner confirmed 2026-12-02: adds NOTHING on top of the base 4,
 // same as 'graphic_design'. A client with only branding (no other service) stays at exactly 4.
+// 'moderation' — owner confirmed 2026-12-03 (same day it was promoted to a real ServiceType):
+// same treatment as 'branding' — adds +0. A client with only Moderation stays at exactly 4.
 //
 // Unlike the superseded table, this never returns null: a brand-new client with no services at
 // all is still exactly 4 (the base), not "—".
