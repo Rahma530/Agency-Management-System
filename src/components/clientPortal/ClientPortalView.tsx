@@ -42,6 +42,7 @@ const SERVICE_LABELS: Record<ServiceType, string> = {
   creation: 'Creation',
   branding: 'Branding',
   graphic_design: 'Graphic Design',
+  moderation: 'Moderation',
 };
 
 // Purely read-only: reuses ComparisonCard/FiledReportsList from reporting/ComparisonDisplay.tsx

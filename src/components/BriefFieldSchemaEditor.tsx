@@ -31,6 +31,9 @@ export const SERVICE_LABELS: Record<ServiceType, string> = {
   // (CrossTeamTaskBoard.tsx). Present only to satisfy Record<ServiceType, string>; BriefTemplatesModule's
   // SERVICE_ORDER deliberately never offers it as an editable service.
   graphic_design: 'Graphic Design',
+  // Same reasoning as graphic_design above (2026-12-03): no brief template for 'moderation'
+  // either. Present only to satisfy Record<ServiceType, string>.
+  moderation: 'Moderation',
 };
 
 // A label with zero [a-z0-9] characters after lowercasing (an Arabic-only question, another

@@ -19,14 +19,23 @@
 // countable services either, in both the old and new formula.
 // 'branding' (الهوية البصرية) — owner confirmed 2026-12-02: adds NOTHING on top of the base 4,
 // same as 'graphic_design'. A client with only branding (no other service) stays at exactly 4.
+// 'moderation' — owner confirmed 2026-12-03 (same day it was promoted to a real ServiceType):
+// same treatment as 'branding' — adds +0. A client with only Moderation stays at exactly 4.
 //
 // Unlike the superseded table, this never returns null: a brand-new client with no services at
 // all is still exactly 4 (the base), not "—".
-
+//
+// 2026-12-03 — owner request: make each service's weight editable from the System UI (same
+// motive as the Upsell catalog's "add from the UI, no code change" change earlier the same day)
+// instead of only this hardcoded table. DEFAULT_SERVICE_HEADCOUNT below is now only the fallback
+// used before App.tsx's live service_team_sizes fetch resolves (or if a brand-new ServiceType is
+// ever added to the enum without a matching DB row yet) — the real, current numbers live in the
+// service_team_sizes table and are passed in by the caller as headcountByService. BASE_HEADCOUNT
+// (4) was NOT asked to be editable and stays a plain constant.
 import type { ServiceType } from '../types/database';
 import { getClientServices } from './clientServices';
 
-const SERVICE_HEADCOUNT: Partial<Record<ServiceType, number>> = {
+const DEFAULT_SERVICE_HEADCOUNT: Partial<Record<ServiceType, number>> = {
   media_buying: 4,
   seo: 5,
   social_media: 4,
@@ -36,10 +45,14 @@ const SERVICE_HEADCOUNT: Partial<Record<ServiceType, number>> = {
 
 const BASE_HEADCOUNT = 4;
 
-export function getRenewalTeamSize(client: {
-  services?: string[] | null;
-  other_services?: string[] | null;
-}): number {
+export function getRenewalTeamSize(
+  client: {
+    services?: string[] | null;
+    other_services?: string[] | null;
+  },
+  headcountByService?: Partial<Record<ServiceType, number>>
+): number {
   const resolved = getClientServices(client) as ServiceType[];
-  return resolved.reduce((total, service) => total + (SERVICE_HEADCOUNT[service] ?? 0), BASE_HEADCOUNT);
+  const map = headcountByService ?? DEFAULT_SERVICE_HEADCOUNT;
+  return resolved.reduce((total, service) => total + (map[service] ?? 0), BASE_HEADCOUNT);
 }

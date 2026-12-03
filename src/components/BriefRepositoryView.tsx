@@ -24,6 +24,10 @@ const SERVICE_LABELS: Record<ServiceType, string> = {
   // Unused: graphic_design is filtered out of `services` above before this is ever indexed with
   // it. Present only to satisfy Record<ServiceType, string>.
   graphic_design: 'Graphic Design',
+  // 'moderation' (2026-12-03) — a real, selectable service (not baseline like graphic_design, so
+  // NOT filtered out above); briefFieldSchemas['moderation'] is simply an empty array until/
+  // unless a template is added for it via BriefFieldSchemaEditor, same as any other service type.
+  moderation: 'Moderation',
 };
 
 const timeAgo = (iso: string): string => {

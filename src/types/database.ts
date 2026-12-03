@@ -119,7 +119,22 @@ export interface DepartmentPermissionRecord {
   permission_key: string;
 }
 
-export type ServiceType = 'seo' | 'social_media' | 'media_buying' | 'interface' | 'creation' | 'branding' | 'graphic_design';
+export type ServiceType =
+  | 'seo'
+  | 'social_media'
+  | 'media_buying'
+  | 'interface'
+  | 'creation'
+  | 'branding'
+  | 'graphic_design'
+  // 'moderation' — owner request, 2026-12-03: promoted from the Upsell-only free-text catalog
+  // (upsell_service_options) into a first-class ServiceType, same treatment as 'branding': a
+  // toggle-able "other" service (CLIENT_SERVICE_OPTIONS below), appears in Registration/Edit/
+  // Upsell alike, and adds +0 to Team Size (renewalTeamSizes.ts's SERVICE_HEADCOUNT has no entry
+  // for it, same as 'branding'/'graphic_design' — a client with only Moderation stays at the
+  // base 4). No report-section routing or brief-eligibility role was requested for it either, so
+  // it has none — same as 'branding' had none until explicitly given one.
+  | 'moderation';
 export type ClientSector = 'E-Commerce' | 'Service';
 
 // Module 13: 5-value lifecycle, replacing the old 4-value 'lead'|'onboarding'|'active'|'renewal'|
@@ -813,6 +828,18 @@ export interface UpsellServiceOption {
   label: string;
   created_by: string | null;
   created_at: string;
+}
+
+// service_team_sizes (2026-12-03) — each ServiceType's Team Size weight (how many extra employees
+// that service adds on top of the fixed 4-person base — see renewalTeamSizes.ts), now editable
+// from the AM Renewal page's Team Performance tab instead of hardcoded. Same visibility as the
+// Team Size column itself (am_agent included); only executive/head_of_technical/am_team_lead can
+// write, via set_service_team_size.
+export interface ServiceTeamSizeRecord {
+  service_type: ServiceType;
+  headcount: number;
+  updated_by: string | null;
+  updated_at: string;
 }
 
 // renewal_employee_targets — one row per employee per month, set by that employee's manager or

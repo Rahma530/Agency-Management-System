@@ -1,6 +1,15 @@
 import type { ServiceType } from '../types/database';
 
-export const CLIENT_SERVICES: ServiceType[] = ['seo', 'social_media', 'media_buying', 'interface', 'creation', 'branding', 'graphic_design'];
+export const CLIENT_SERVICES: ServiceType[] = [
+  'seo',
+  'social_media',
+  'media_buying',
+  'interface',
+  'creation',
+  'branding',
+  'graphic_design',
+  'moderation',
+];
 
 // What "شاملة" (Comprehensive) expands to — a strict 4-item subset of CLIENT_SERVICES. Creation
 // and Branding are deliberately excluded: they're orthogonal add-ons a client can have
@@ -25,6 +34,10 @@ export const CLIENT_SERVICE_OPTIONS: { value: ClientServiceOption; label: string
   { value: 'interface', label: 'واجهة', group: 'other' },
   { value: 'creation', label: 'Creation (Store/Website Setup) — إنشاء', group: 'other' },
   { value: 'branding', label: 'Branding — الهوية البصرية', group: 'other' },
+  // 'moderation' (2026-12-03 owner decision): promoted from the Upsell-only free-text catalog
+  // into a real toggle-able "other" service, same treatment as 'branding' — appears here so it's
+  // pickable from Registration/Edit as well as Upsell, not just Upsell's dropdown.
+  { value: 'moderation', label: 'Moderation', group: 'other' },
   // Graphic Design intentionally has NO entry here (2026-11-07 owner decision, superseding the
   // earlier "standalone subscribable service" design this comment used to describe): it's now a
   // baseline service every client has, not a toggle anyone picks. See normalizeClientServices()
@@ -111,6 +124,8 @@ export function splitClientServices(values: readonly string[] | null | undefined
       otherCanonical.add('branding');
     } else if (trimmed === 'تصميم جرافيك' || lower === 'graphic design' || lower === 'graphic_design') {
       otherCanonical.add('graphic_design');
+    } else if (lower === 'moderation') {
+      otherCanonical.add('moderation');
     } else {
       if (customSeen.has(lower)) continue;
       customSeen.add(lower);
@@ -215,6 +230,7 @@ export const SERVICE_LABELS: Record<ServiceType, string> = {
   creation: 'Creation (Store/Website Setup)',
   branding: 'Branding',
   graphic_design: 'Graphic Design',
+  moderation: 'Moderation',
 };
 
 // Shared service badge colors (AMQueue's client-services chips, ClientDashboard's "Contracted

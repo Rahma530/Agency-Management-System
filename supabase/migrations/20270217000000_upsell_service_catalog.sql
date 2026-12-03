@@ -119,9 +119,9 @@ $$;
 revoke all on function public.delete_upsell_service_option(text) from public, anon;
 grant execute on function public.delete_upsell_service_option(text) to authenticated;
 
--- Seed the one option explicitly requested now. Everything after this is added from the UI, per
--- the owner's request, with no further migration needed.
-insert into public.upsell_service_options (label) values ('Moderation')
-on conflict do nothing;
+-- "Moderation" was seeded here originally, then promoted to a real ServiceType the same day
+-- (owner decision, 2026-12-03 -- see 20270218000000_upsell_moderation_core_service_cleanup.sql,
+-- which removes the now-redundant seeded row from a DB that already ran this migration). Nothing
+-- is seeded here anymore -- every future catalog entry is added purely from the UI.
 
 commit;
