@@ -758,6 +758,12 @@ export interface ClientRenewalEventRecord {
   renewal_sequence: number;
   created_at: string;
   recorded_by: string;
+  // Owner's 2026-12-03 request: a renewal that happened before client_renewal_payments existed
+  // has no payment row to attach proof to — so the proof (a self-uploaded transfer screenshot)
+  // is attached directly to the renewal record it's actually about, here, instead of creating a
+  // separate payment row just to carry it. Optional/nullable — most events predate this and have
+  // none; added via update_client_renewal_event (20270225000000_renewal_event_screenshot.sql).
+  transfer_screenshot_path?: string | null;
 }
 
 // client_renewal_payments — one row per payment collected toward a client's CURRENT renewal
