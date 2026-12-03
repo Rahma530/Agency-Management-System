@@ -382,15 +382,42 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     return map;
   }, [clientContracts]);
 
+  // Bug found 2026-12-03 (owner report: a renewal an AM confirmed and got paid for never showed
+  // in Achievements, even though its amount correctly counted toward Team Performance). Root
+  // cause: record_client_renewal_payment/confirm_client_renewal (the Supabase RPCs) always set
+  // clients.renewal_history_count to the SAME sequence number as the renewal/payment they just
+  // confirmed — renewal_history_count is "the latest CONFIRMED sequence", not "one behind it".
+  // cycleSequence above (count + 1) is the NEXT, not-yet-confirmed sequence — correct for the
+  // "Renewal #N (not yet confirmed)" badge, but a payment can never match count+1: the instant one
+  // is recorded, the RPC bumps count to equal THAT payment's own sequence in the same transaction,
+  // so by the time this page reads it back, cycleSequence has already moved one further ahead
+  // again. paidForCycle/hasCyclePayment using cycleSequence were therefore structurally unable to
+  // ever match an existing payment — confirmed against this client's real data (renewal_history_
+  // count = 5, one payment on file with renewal_sequence = 5; cycleSequence computed 6, which
+  // nothing will ever match). That silently kept Achievements empty of every renewal ever
+  // confirmed, and made "Paid"/"Remaining" read 0/full value on every row regardless of what was
+  // actually paid.
+  const latestConfirmedSequence = (client: ClientRecord) => client.renewal_history_count ?? 0;
+
   const paidForCycle = (client: ClientRecord) => {
-    const seq = cycleSequence(client);
+    // Due rows represent the UPCOMING, not-yet-confirmed cycle — which, per the comment above, can
+    // never have a payment on file yet (paying it immediately confirms it, moving it out of "due").
+    // Only the Achievements tab needs a real figure here: how much was actually paid toward the
+    // client's latest CONFIRMED cycle.
+    if (activeSubTab !== 'achievements') return 0;
+    const seq = latestConfirmedSequence(client);
+    if (seq === 0) return 0;
     return (paymentsByClientId.get(client.id) || [])
       .filter((p) => p.renewal_sequence === seq)
       .reduce((sum, p) => sum + p.amount_paid, 0);
   };
 
+  // Used only to decide Achievements membership now (see dueClients below for why Due no longer
+  // gates on this at all) — true once the client's latest confirmed cycle has its payment on file,
+  // which, per the RPCs' own invariant, is always the case once renewal_history_count > 0.
   const hasCyclePayment = (client: ClientRecord) => {
-    const seq = cycleSequence(client);
+    const seq = latestConfirmedSequence(client);
+    if (seq === 0) return false;
     return (paymentsByClientId.get(client.id) || []).some((p) => p.renewal_sequence === seq);
   };
 
@@ -443,17 +470,22 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const matchesCompanyFilter = (client: ClientRecord) =>
     !companyFilter || client.company === companyFilter;
 
-  // "Due": not yet renewed this cycle, and (when the AM has set one) within the manually-picked
-  // date range — an empty bound means that side is unrestricted.
+  // "Due": has an upcoming renewal_date, and (when the AM has set one) within the manually-picked
+  // date range — an empty bound means that side is unrestricted. No longer gated on
+  // hasCyclePayment (fixed above, 2026-12-03): a client's UPCOMING cycle can never already have a
+  // payment on file — the moment one is recorded it becomes their latest CONFIRMED cycle, not the
+  // pending one — so this check was always a no-op here before the fix, and would have started
+  // wrongly hiding every client who's ever renewed at all now that hasCyclePayment means something
+  // real. Removing it changes nothing about which clients show up here; it only removes dead code
+  // that the fix above would otherwise have turned into a genuine regression.
   const dueClients = useMemo(() => {
     return amRenewalClients.filter((c) => {
-      if (hasCyclePayment(c)) return false;
       if (!c.renewal_date) return false;
       if (dueDateFrom && c.renewal_date < dueDateFrom) return false;
       if (dueDateTo && c.renewal_date > dueDateTo) return false;
       return matchesServiceFilter(c) && matchesDurationFilter(c) && matchesCompanyFilter(c);
     });
-  }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter, companyFilter, dueDateFrom, dueDateTo]);
+  }, [amRenewalClients, serviceFilter, durationFilter, companyFilter, dueDateFrom, dueDateTo]);
 
   // "Achievements": everything already renewed this cycle — full or partial payment, owner's own
   // rule — with no date restriction, since this tab is the completed record, not a working queue.
