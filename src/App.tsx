@@ -7913,6 +7913,86 @@ export default function App() {
     showNotification('Installment payment added to this renewal.');
   };
 
+  // Owner's 2026-12-03 request: backfill a renewal that already happened before this payment
+  // ledger existed — a real past date, attached to an EXISTING past renewal round (1..
+  // renewal_history_count), with a self-uploaded transfer screenshot. Deliberately a plain insert
+  // into client_renewal_payments (same table/bucket/RLS the live flows already use) rather than
+  // the record_client_renewal_payment/record_renewal_installment RPCs — those also flip
+  // clients.status to 'active', bump renewal_history_count and insert a client_renewal_events
+  // row, which are only correct for the client's CURRENT open cycle. A backfilled past renewal
+  // must touch none of that: it only attaches the missing proof/amount to a round that's already
+  // reflected in renewal_history_count from whenever it actually happened — never creates a new
+  // one, never changes clients.status/renewal_date.
+  const handleAddHistoricalRenewalPayment = async (
+    clientId: string,
+    input: {
+      renewalSequence: number;
+      paymentDate: string;
+      renewalValue: number;
+      amountPaid: number;
+      paymentChannel: RenewalPaymentChannel;
+      renewalDurationMonths: 1 | 3 | 6 | 12;
+      transferScreenshot: File;
+    }
+  ) => {
+    if (!supabaseActive) {
+      showNotification('Adding a past renewal requires a connected Supabase backend.', 'info');
+      return;
+    }
+
+    const paymentId = crypto.randomUUID();
+    const screenshotPath = buildClientRenewalPaymentStoragePath(
+      clientId,
+      paymentId,
+      'screenshot',
+      input.transferScreenshot.name
+    );
+
+    const { error: screenshotUploadError } = await supabase.storage
+      .from('client-renewal-payments')
+      .upload(screenshotPath, input.transferScreenshot, { contentType: input.transferScreenshot.type });
+    if (screenshotUploadError) {
+      console.error('Supabase historical-renewal screenshot upload error:', screenshotUploadError);
+      throw screenshotUploadError;
+    }
+
+    const { error: insertError } = await supabase.from('client_renewal_payments').insert({
+      id: paymentId,
+      client_id: clientId,
+      renewal_sequence: input.renewalSequence,
+      renewal_value: input.renewalValue,
+      amount_paid: input.amountPaid,
+      payment_channel: input.paymentChannel,
+      payment_date: input.paymentDate,
+      renewal_duration_months: input.renewalDurationMonths,
+      transfer_screenshot_path: screenshotPath,
+      new_contract_path: null,
+      recorded_by: currentUser.id,
+    });
+    if (insertError) {
+      console.error('client_renewal_payments historical insert error:', insertError);
+      await supabase.storage.from('client-renewal-payments').remove([screenshotPath]);
+      throw insertError;
+    }
+
+    const newPayment: ClientRenewalPaymentRecord = {
+      id: paymentId,
+      client_id: clientId,
+      renewal_sequence: input.renewalSequence,
+      renewal_value: input.renewalValue,
+      amount_paid: input.amountPaid,
+      payment_channel: input.paymentChannel,
+      payment_date: input.paymentDate,
+      renewal_duration_months: input.renewalDurationMonths,
+      transfer_screenshot_path: screenshotPath,
+      new_contract_path: null,
+      recorded_by: currentUser.id,
+      created_at: new Date().toISOString(),
+    };
+    setClientRenewalPayments((prev) => [...prev, newPayment]);
+    showNotification('Past renewal added.');
+  };
+
   // Edit a confirmed renewal's two dates — delegates every permission/validation check to
   // update_client_renewal_event (20270213000000_am_renewal_crud.sql); on success just patches the
   // one row in local state.
@@ -9887,6 +9967,7 @@ export default function App() {
                   onDeleteRenewalEvent={handleDeleteClientRenewalEvent}
                   onUpdateRenewalPayment={handleUpdateClientRenewalPayment}
                   onDeleteRenewalPayment={handleDeleteClientRenewalPayment}
+                  onAddHistoricalRenewalPayment={handleAddHistoricalRenewalPayment}
                   onOpenNewClientEvent={
                     canRegisterClients
                       ? () => {

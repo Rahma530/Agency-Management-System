@@ -30,7 +30,7 @@
 // page needs no page-specific CSS to look right in both themes.
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, Clock, FileSignature, Pencil, Search, Trash2, Upload, Users as UsersIcon, X } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Clock, FileSignature, History, Pencil, Search, Trash2, Upload, Users as UsersIcon, X } from 'lucide-react';
 import {
   ClientContractRecord,
   ClientRecord,
@@ -214,6 +214,23 @@ interface ClientRenewalsPageProps {
     }
   ) => Promise<void>;
   onDeleteRenewalPayment: (paymentId: string) => Promise<void>;
+  // Owner's 2026-12-03 request: backfill a renewal that happened before this payment ledger
+  // existed — a real past date, picked for an already-counted past renewal round (1..
+  // renewal_history_count), with a self-uploaded transfer screenshot. Deliberately separate from
+  // onRecordRenewalPayment/onAddRenewalInstallment, which also flip the client's current
+  // status/cycle — this must never touch those, it only adds the missing record.
+  onAddHistoricalRenewalPayment: (
+    clientId: string,
+    input: {
+      renewalSequence: number;
+      paymentDate: string;
+      renewalValue: number;
+      amountPaid: number;
+      paymentChannel: RenewalPaymentChannel;
+      renewalDurationMonths: 1 | 3 | 6 | 12;
+      transferScreenshot: File;
+    }
+  ) => Promise<void>;
 }
 
 const currentMonthKey = () => new Date().toISOString().slice(0, 7); // "2026-11"
@@ -252,6 +269,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   onDeleteRenewalEvent,
   onUpdateRenewalPayment,
   onDeleteRenewalPayment,
+  onAddHistoricalRenewalPayment,
 }) => {
   const isManagement = currentUser.role === 'executive' || currentUser.role === 'head_of_technical';
   const isTeamLead = currentUser.role === 'am_team_lead';
@@ -273,6 +291,9 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // renewal) opens a much smaller popover than "Record Payment" (starting/confirming a renewal),
   // see onAddRenewalInstallment's own note on why these are two different actions.
   const [installmentClientId, setInstallmentClientId] = useState<string | null>(null);
+  // Owner's 2026-12-03 request: backfill an old renewal that happened before this payment ledger
+  // existed — separate from installmentClientId above (that's for an in-progress CURRENT cycle).
+  const [historicalPaymentClientId, setHistoricalPaymentClientId] = useState<string | null>(null);
   const [upsellClientId, setUpsellClientId] = useState<string | null>(null);
   const [historyClientId, setHistoryClientId] = useState<string | null>(null);
   const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
@@ -478,6 +499,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
 
   const paymentClient = paymentClientId ? clients.find((c) => c.id === paymentClientId) : null;
   const installmentClient = installmentClientId ? clients.find((c) => c.id === installmentClientId) : null;
+  const historicalPaymentClient = historicalPaymentClientId ? clients.find((c) => c.id === historicalPaymentClientId) : null;
   const upsellClient = upsellClientId ? clients.find((c) => c.id === upsellClientId) : null;
   const historyClient = historyClientId ? clients.find((c) => c.id === historyClientId) : null;
   const paymentHistoryClient = paymentHistoryClientId ? clients.find((c) => c.id === paymentHistoryClientId) : null;
@@ -559,6 +581,22 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               Add Payment
             </button>
           )}
+          {/* Owner's 2026-12-03 request: backfill a renewal that already happened before this
+              payment ledger existed — a real past date, the client's existing contract shown
+              automatically (read-only, from Client Dashboard), and a self-uploaded transfer
+              screenshot. Always offered, even with no payment logged yet, since the whole point
+              is for clients whose OLD renewals predate this feature. */}
+          <button
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+              setHistoricalPaymentClientId(client.id);
+            }}
+            title="Add a past renewal that happened before this payment ledger existed"
+            className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-stone-200 bg-stone-800/60 hover:bg-stone-700/60 transition-colors whitespace-nowrap flex items-center gap-1"
+          >
+            <History className="w-3 h-3" /> Add Past Renewal
+          </button>
           {/* Owner's 2026-12-01 request: edit/delete the latest logged payment directly from the
               row, instead of needing to open "Payment History" (via the Paid column) first. Only
               shown once a payment has actually been logged for this client — nothing to
@@ -1066,6 +1104,19 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           onSubmit={async (input) => {
             await onAddRenewalInstallment(installmentClient.id, input);
             setInstallmentClientId(null);
+          }}
+        />
+      )}
+
+      {historicalPaymentClient && (
+        <AddHistoricalRenewalPopover
+          client={historicalPaymentClient}
+          existingContracts={clientContracts.filter((c) => c.client_id === historicalPaymentClient.id)}
+          anchor={popoverAnchor}
+          onClose={() => setHistoricalPaymentClientId(null)}
+          onSubmit={async (input) => {
+            await onAddHistoricalRenewalPayment(historicalPaymentClient.id, input);
+            setHistoricalPaymentClientId(null);
           }}
         />
       )}
@@ -2017,6 +2068,231 @@ const AddInstallmentPopover: React.FC<{
           className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50 flex items-center gap-1.5"
         >
           {isSaving ? '...' : <><Upload className="w-3.5 h-3.5" /> Add Payment</>}
+        </button>
+      </div>
+    </AnchoredPopover>
+  );
+};
+
+// Owner's 2026-12-03 request: backfill a renewal that already happened before this payment
+// ledger existed, with a real past date and a self-uploaded transfer screenshot.
+// Deliberately a PLAIN INSERT into client_renewal_payments (onAddHistoricalRenewalPayment in
+// App.tsx) rather than onRecordRenewalPayment/onAddRenewalInstallment — those two also flip
+// clients.status to 'active', bump renewal_history_count and insert a client_renewal_events row,
+// which are correct for the client's CURRENT open cycle but must never fire for a backfilled
+// past one (that renewal is already reflected in renewal_history_count from whenever it actually
+// happened — this form only attaches the missing proof/amount to an EXISTING past round, it
+// never creates a new one). The contract is shown read-only from Client Dashboard
+// (client_contracts) and never re-uploaded here — it already exists there, no need to duplicate
+// it per past payment.
+const AddHistoricalRenewalPopover: React.FC<{
+  client: ClientRecord;
+  existingContracts: ClientContractRecord[];
+  anchor: { x: number; y: number };
+  onClose: () => void;
+  onSubmit: (input: {
+    renewalSequence: number;
+    paymentDate: string;
+    renewalValue: number;
+    amountPaid: number;
+    paymentChannel: RenewalPaymentChannel;
+    renewalDurationMonths: 1 | 3 | 6 | 12;
+    transferScreenshot: File;
+  }) => Promise<void>;
+}> = ({ client, existingContracts, anchor, onClose, onSubmit }) => {
+  const latestContract = useMemo(
+    () => existingContracts.slice().sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))[0] ?? null,
+    [existingContracts]
+  );
+  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
+  // Any past renewal round already counted in renewal_history_count is fair game — the LIVE/open
+  // one (renewal_history_count + 1, i.e. cycleSequence(client)) is handled by Record
+  // Payment/Add Payment instead, never here.
+  const maxPastSequence = client.renewal_history_count ?? 0;
+  const [renewalSequence, setRenewalSequence] = useState(maxPastSequence > 0 ? String(maxPastSequence) : '');
+  const [paymentDate, setPaymentDate] = useState('');
+  const [renewalValue, setRenewalValue] = useState(client.contract_value != null ? String(client.contract_value) : '');
+  const [amountPaid, setAmountPaid] = useState('');
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('kesra');
+  const [duration, setDuration] = useState<1 | 3 | 6 | 12>(1);
+  const [screenshot, setScreenshot] = useState<File | null>(null);
+  const screenshotPreviewUrl = useMemo(() => (screenshot ? URL.createObjectURL(screenshot) : ''), [screenshot]);
+  useEffect(() => {
+    return () => {
+      if (screenshotPreviewUrl) URL.revokeObjectURL(screenshotPreviewUrl);
+    };
+  }, [screenshotPreviewUrl]);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async () => {
+    if (maxPastSequence <= 0) {
+      setError('This client has no past renewal round yet to attach a record to.');
+      return;
+    }
+    const seqNum = Number(renewalSequence);
+    if (!renewalSequence || !Number.isInteger(seqNum) || seqNum < 1 || seqNum > maxPastSequence) {
+      setError(`Renewal # must be a whole number between 1 and ${maxPastSequence}.`);
+      return;
+    }
+    if (!paymentDate) {
+      setError('The payment date is required.');
+      return;
+    }
+    const valueNum = Number(renewalValue);
+    if (!renewalValue || Number.isNaN(valueNum) || valueNum <= 0) {
+      setError('Renewal value is required.');
+      return;
+    }
+    const paidNum = Number(amountPaid);
+    if (!amountPaid || Number.isNaN(paidNum) || paidNum <= 0) {
+      setError('Amount paid is required.');
+      return;
+    }
+    if (!screenshot) {
+      setError('A transfer screenshot is required.');
+      return;
+    }
+    setError('');
+    setIsSaving(true);
+    try {
+      await onSubmit({
+        renewalSequence: seqNum,
+        paymentDate,
+        renewalValue: valueNum,
+        amountPaid: paidNum,
+        paymentChannel,
+        renewalDurationMonths: duration,
+        transferScreenshot: screenshot,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong while adding this past renewal.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <AnchoredPopover anchor={anchor} width={360} title={`Add Past Renewal — ${client.name}`} onClose={onClose}>
+      <p className="text-[11px] text-stone-500 -mt-1">
+        For a renewal that already happened before this payment ledger existed. Doesn't change this
+        client's current status, cycle, or renewal date — only adds the missing record.
+      </p>
+
+      {maxPastSequence <= 0 ? (
+        <p className="text-xs text-amber-400/90">
+          This client has no past renewal round recorded yet (Renewal History is empty) — nothing to attach a past payment to.
+        </p>
+      ) : (
+        <label className="block text-xs text-stone-400">
+          Renewal # (1 – {maxPastSequence})
+          <input
+            type="number"
+            min={1}
+            max={maxPastSequence}
+            value={renewalSequence}
+            onChange={(e) => setRenewalSequence(e.target.value)}
+            className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+          />
+        </label>
+      )}
+
+      <label className="block text-xs text-stone-400">
+        Payment Date (the actual past date)
+        <input
+          type="date"
+          value={paymentDate}
+          onChange={(e) => setPaymentDate(e.target.value)}
+          className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+        />
+      </label>
+
+      <label className="block text-xs text-stone-400">
+        Renewal Value
+        <input
+          type="number"
+          value={renewalValue}
+          onChange={(e) => setRenewalValue(e.target.value)}
+          className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+        />
+      </label>
+
+      <label className="block text-xs text-stone-400">
+        Amount Paid
+        <input
+          type="number"
+          value={amountPaid}
+          onChange={(e) => setAmountPaid(e.target.value)}
+          className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+        />
+      </label>
+
+      <label className="block text-xs text-stone-400">
+        Paid To
+        <select
+          value={paymentChannel}
+          onChange={(e) => setPaymentChannel(e.target.value as RenewalPaymentChannel)}
+          className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+        >
+          {(Object.keys(PAYMENT_CHANNEL_LABELS) as RenewalPaymentChannel[]).map((c) => (
+            <option key={c} value={c}>
+              {PAYMENT_CHANNEL_LABELS[c]}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="block text-xs text-stone-400">
+        Renewal Duration
+        <select
+          value={duration}
+          onChange={(e) => setDuration(Number(e.target.value) as 1 | 3 | 6 | 12)}
+          className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+        >
+          {DURATION_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="block text-xs text-stone-400">
+        Transfer Screenshot (required)
+        <input
+          type="file"
+          accept="image/*,application/pdf"
+          onChange={(e) => setScreenshot(e.target.files?.[0] || null)}
+          className="w-full mt-1 text-xs text-stone-300"
+        />
+      </label>
+      {screenshot && <InlineFilePreview url={screenshotPreviewUrl} mimeType={screenshot.type} alt="Transfer screenshot preview" size={72} />}
+
+      <div>
+        <p className="text-xs text-stone-400 mb-1 flex items-center gap-1">
+          <FileSignature className="w-3.5 h-3.5" /> Contract (from Client Dashboard, automatic)
+        </p>
+        {latestContract ? (
+          <div className="flex items-center gap-2">
+            <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={56} />
+            <span className="text-[11px] text-stone-400">{latestContract.filename}</span>
+          </div>
+        ) : (
+          <p className="text-[11px] text-stone-500">No contract on file for this client on Client Dashboard.</p>
+        )}
+      </div>
+
+      {error && <p className="text-xs text-rose-400">{error}</p>}
+      <div className="flex items-center justify-end gap-2 pt-2">
+        <button onClick={onClose} className="px-3 py-1.5 rounded-lg text-xs text-stone-300 bg-stone-800/60">
+          Cancel
+        </button>
+        <button
+          onClick={handleSubmit}
+          disabled={isSaving || maxPastSequence <= 0}
+          className="px-3 py-1.5 rounded-lg text-xs font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50 flex items-center gap-1.5"
+        >
+          {isSaving ? '...' : <><History className="w-3.5 h-3.5" /> Add Past Renewal</>}
         </button>
       </div>
     </AnchoredPopover>
