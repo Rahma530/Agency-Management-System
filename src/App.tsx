@@ -8016,8 +8016,10 @@ export default function App() {
     showNotification('Renewal record deleted.');
   };
 
-  // Edit a logged payment's ledger fields only — never the uploaded files, client_id, recorded_by
-  // or created_at (update_client_renewal_payment whitelists exactly these four columns).
+  // Edit a logged payment's ledger fields, and — owner's 2026-12-03 request — optionally replace
+  // its transfer screenshot and/or contract too (never client_id, recorded_by or created_at).
+  // Both file fields are optional: omitting them (the common case, just fixing a number) leaves
+  // whatever is already attached untouched, via update_client_renewal_payment's coalesce.
   const handleUpdateClientRenewalPayment = async (
     paymentId: string,
     patch: {
@@ -8025,11 +8027,47 @@ export default function App() {
       amountPaid: number;
       paymentChannel: RenewalPaymentChannel;
       renewalDurationMonths: 1 | 3 | 6 | 12;
+      transferScreenshot?: File | null;
+      newContract?: File | null;
     }
   ) => {
     if (!supabaseActive) {
       showNotification('Editing a payment record requires a connected Supabase backend.', 'info');
       return;
+    }
+
+    let screenshotPath: string | null = null;
+    if (patch.transferScreenshot) {
+      screenshotPath = buildClientRenewalPaymentStoragePath(
+        clientRenewalPayments.find((p) => p.id === paymentId)?.client_id || paymentId,
+        paymentId,
+        'screenshot',
+        patch.transferScreenshot.name
+      );
+      const { error: uploadError } = await supabase.storage
+        .from('client-renewal-payments')
+        .upload(screenshotPath, patch.transferScreenshot, { contentType: patch.transferScreenshot.type, upsert: true });
+      if (uploadError) {
+        console.error('Supabase renewal-payment screenshot upload error:', uploadError);
+        throw uploadError;
+      }
+    }
+
+    let contractPath: string | null = null;
+    if (patch.newContract) {
+      contractPath = buildClientRenewalPaymentStoragePath(
+        clientRenewalPayments.find((p) => p.id === paymentId)?.client_id || paymentId,
+        paymentId,
+        'contract',
+        patch.newContract.name
+      );
+      const { error: uploadError } = await supabase.storage
+        .from('client-renewal-payments')
+        .upload(contractPath, patch.newContract, { contentType: patch.newContract.type, upsert: true });
+      if (uploadError) {
+        console.error('Supabase renewal-payment contract upload error:', uploadError);
+        throw uploadError;
+      }
     }
 
     const { error } = await supabase.rpc('update_client_renewal_payment', {
@@ -8038,6 +8076,8 @@ export default function App() {
       p_amount_paid: patch.amountPaid,
       p_payment_channel: patch.paymentChannel,
       p_renewal_duration_months: patch.renewalDurationMonths,
+      p_transfer_screenshot_path: screenshotPath,
+      p_new_contract_path: contractPath,
     });
     if (error) {
       console.error('update_client_renewal_payment error:', error);
@@ -8053,6 +8093,8 @@ export default function App() {
               amount_paid: patch.amountPaid,
               payment_channel: patch.paymentChannel,
               renewal_duration_months: patch.renewalDurationMonths,
+              transfer_screenshot_path: screenshotPath || p.transfer_screenshot_path,
+              new_contract_path: contractPath || p.new_contract_path,
             }
           : p
       )
