@@ -10783,7 +10783,15 @@ export default function App() {
         amAgents={usersLoadedFromSupabase ? users.filter((u) => u.role === 'am_agent' && isActiveEmployee(u)) : []}
         prefillFrom={registerModalPrefillFrom}
         isAmRenewalEvent={isRegisterModalAmRenewalEvent}
-        onSubmit={handleRegisterClient}
+        // Bug found 2026-12-04 (owner report: a client an AM Team Lead registered via AM
+        // Renewal's own "New Client" event never showed up in that tab — count stayed 0
+        // regardless). Root cause: isRegisterModalAmRenewalEvent only ever reached the modal's
+        // OWN isAmRenewalEvent prop (its UI/required-fields), never handleRegisterClient's
+        // amRenewalEvent parameter — onSubmit called it directly with no wrapper, so that 3rd
+        // argument was always undefined no matter which button opened the modal.
+        // am_renewal_registered_by (ClientRenewalsPage.tsx's New Client tab) was therefore always
+        // null for every client ever registered, through any path.
+        onSubmit={(clientData, contractFile) => handleRegisterClient(clientData, contractFile, isRegisterModalAmRenewalEvent)}
       />
 
       <BulkClientUploadModal
