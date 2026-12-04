@@ -668,6 +668,19 @@ export function buildDailyLogAttachmentStoragePath(
   return `${dailyLogId}/${attachmentId}-${sanitizeAttachmentFilename(rawFilename)}`;
 }
 
+// Same convention, for the 'report-images' bucket (2026-12-04 — images a person inserts manually
+// into a report's draft text, at an arbitrary point, not ones that arrive automatically via a
+// linked task's own attachments). First path segment MUST be the report's own id — the
+// storage.objects RLS policies (20270220000000_report_images.sql) read
+// (storage.foldername(name))[1] as the report_id directly.
+export function buildReportImageStoragePath(
+  reportId: string,
+  imageId: string,
+  rawFilename: string
+): string {
+  return `${reportId}/${imageId}-${sanitizeAttachmentFilename(rawFilename)}`;
+}
+
 let rawClientInstance: SupabaseClient | null = null;
 
 /**
