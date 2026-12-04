@@ -344,6 +344,19 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [dueDateFrom, setDueDateFrom] = useState(firstDayOfThisMonth());
   const [dueDateTo, setDueDateTo] = useState(lastDayOfThisMonth());
   const [activeSubTab, setActiveSubTab] = useState<'achievements' | 'due' | 'new_client' | 'upsell' | 'performance'>('due');
+  // Owner's 2026-12-04 report: Achievements got noticeably slower than every other tab, to the
+  // point of out-loading even the historically-heaviest Task Board page. Root cause: unlike Due
+  // (naturally bounded by renewal_date) or Upsell/New Client (their own event logs), Achievements
+  // by design (2026-12-02 decision, see achievedClients above) shows the client's ENTIRE renewal
+  // history with no date restriction — so it only ever grows, and every row pays for
+  // paidForCycle/latestDuration/latestPaymentChannel/renderRenewalHistoryCell/renderRowActions on
+  // top of that. Paginating the RENDERED rows (not the underlying data — "Achievements" still
+  // means every confirmed renewal ever, nothing is hidden, just not all computed/rendered at once)
+  // keeps per-render cost flat regardless of how large the company's history gets, same "build for
+  // scale from the start" standing instruction as the paymentsByClientId/contractsByClientId
+  // indexing above.
+  const ACHIEVEMENTS_PAGE_SIZE = 50;
+  const [achievementsPage, setAchievementsPage] = useState(1);
   const [isEventMenuOpen, setIsEventMenuOpen] = useState(false);
   const [renewalSearchOpen, setRenewalSearchOpen] = useState(false);
   const [upsellSearchOpen, setUpsellSearchOpen] = useState(false);
@@ -594,7 +607,19 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     );
   }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter, companyFilter]);
 
-  const rows = activeSubTab === 'due' ? dueClients : activeSubTab === 'achievements' ? achievedClients : [];
+  const achievementsPageCount = Math.max(1, Math.ceil(achievedClients.length / ACHIEVEMENTS_PAGE_SIZE));
+  // Clamp rather than reset-on-every-filter-change: a filter narrowing the list past the current
+  // page just lands you on the new last page instead of silently jumping back to page 1 under you.
+  const clampedAchievementsPage = Math.min(achievementsPage, achievementsPageCount);
+  const pagedAchievedClients = useMemo(
+    () =>
+      achievedClients.slice(
+        (clampedAchievementsPage - 1) * ACHIEVEMENTS_PAGE_SIZE,
+        clampedAchievementsPage * ACHIEVEMENTS_PAGE_SIZE
+      ),
+    [achievedClients, clampedAchievementsPage]
+  );
+  const rows = activeSubTab === 'due' ? dueClients : activeSubTab === 'achievements' ? pagedAchievedClients : [];
 
   // Service filter stats: of every AM-Renewal client this viewer can see, how many currently
   // carry the selected service (whether they started with it or an Upsell event added it) —
@@ -1246,6 +1271,33 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               No clients in this view.
             </p>
           )}
+        </div>
+      )}
+
+      {/* Achievements pagination (2026-12-04): shared by both the desktop table and the mobile
+          card list above (both render off the same paged `rows`) — keeps every historical renewal
+          reachable (nothing is hidden, just not all rendered/computed at once) while keeping
+          render cost flat as the company's history grows. Due doesn't need this: it's already
+          naturally bounded by renewal_date. */}
+      {activeSubTab === 'achievements' && achievedClients.length > ACHIEVEMENTS_PAGE_SIZE && (
+        <div className="flex items-center justify-center gap-3 text-xs text-stone-400">
+          <button
+            onClick={() => setAchievementsPage((p) => Math.max(1, p - 1))}
+            disabled={clampedAchievementsPage <= 1}
+            className="px-3 py-1.5 rounded-lg bg-stone-900/60 border border-stone-800/60 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-stone-800/60 transition-colors"
+          >
+            Previous
+          </button>
+          <span>
+            Page {clampedAchievementsPage} of {achievementsPageCount} ({achievedClients.length} total)
+          </span>
+          <button
+            onClick={() => setAchievementsPage((p) => Math.min(achievementsPageCount, p + 1))}
+            disabled={clampedAchievementsPage >= achievementsPageCount}
+            className="px-3 py-1.5 rounded-lg bg-stone-900/60 border border-stone-800/60 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-stone-800/60 transition-colors"
+          >
+            Next
+          </button>
         </div>
       )}
 
