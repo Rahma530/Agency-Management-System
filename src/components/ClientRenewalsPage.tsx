@@ -444,26 +444,40 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   }, [clients, visibleAgentIds, agentFilter]);
 
   // Upsell tab (2026-12-03) — same visibility scope as amRenewalClients above, filtered down to
-  // this viewer's own clients' Upsell history, newest first.
+  // this viewer's own clients' Upsell history, newest first. Owner's 2026-12-04 request: respects
+  // the same shared From/To range as every other tab, matched against each event's own created_at
+  // (same field employeeStats already uses for Upsell's date range).
   const amRenewalUpsellEvents = useMemo(() => {
     const visibleClientIds = new Set(amRenewalClients.map((c) => c.id));
     return clientUpsellEvents
-      .filter((e) => visibleClientIds.has(e.client_id))
+      .filter(
+        (e) =>
+          visibleClientIds.has(e.client_id) &&
+          (!dueDateFrom || e.created_at.slice(0, 10) >= dueDateFrom) &&
+          (!dueDateTo || e.created_at.slice(0, 10) <= dueDateTo)
+      )
       .slice()
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  }, [clientUpsellEvents, amRenewalClients]);
+  }, [clientUpsellEvents, amRenewalClients, dueDateFrom, dueDateTo]);
 
   // New Client tab (2026-12-03 owner request): each of the 3 "Register Event" actions gets its
   // own tab showing only the events it created — Renewal → Achievements/Due, Upsell → Upsell
   // above, and this one for "New Client" — clients whose am_renewal_registered_by was actually
   // set by that event (never inferred from am_agent_id alone, same scoping rule the file's top
-  // comment already documents for amRenewalClients), newest-registered first.
+  // comment already documents for amRenewalClients), newest-registered first. Owner's 2026-12-04
+  // request: respects the same shared From/To range too, matched against the client's own
+  // created_at (its registration date).
   const amRenewalNewClientEvents = useMemo(() => {
     return amRenewalClients
-      .filter((c) => !!c.am_renewal_registered_by)
+      .filter(
+        (c) =>
+          !!c.am_renewal_registered_by &&
+          (!dueDateFrom || (c.created_at || '').slice(0, 10) >= dueDateFrom) &&
+          (!dueDateTo || (c.created_at || '').slice(0, 10) <= dueDateTo)
+      )
       .slice()
       .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  }, [amRenewalClients]);
+  }, [amRenewalClients, dueDateFrom, dueDateTo]);
 
   // Owner's 2026-12-03 report: this page felt slow to load even with a small visible client
   // count. The cause: paidForCycle/hasCyclePayment/latestDuration (called once per ROW, on every
@@ -599,13 +613,35 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     });
   }, [amRenewalClients, serviceFilter, durationFilter, companyFilter, dueDateFrom, dueDateTo]);
 
+  // Owner's 2026-12-04 request: Achievements now respects the same shared From/To range as every
+  // other tab (previously deliberately unrestricted — see history below) — matches by the latest
+  // CONFIRMED cycle's own payment date(s), same field/convention employeeStats already uses for
+  // its own date range, so "Achieved" everywhere on this page stays consistent with what's
+  // actually shown here.
+  const matchesAchievedDateFilter = (client: ClientRecord) => {
+    if (!dueDateFrom && !dueDateTo) return true;
+    const seq = latestConfirmedSequence(client);
+    if (seq === 0) return false;
+    return (paymentsByClientId.get(client.id) || []).some(
+      (p) =>
+        p.renewal_sequence === seq &&
+        (!dueDateFrom || p.payment_date >= dueDateFrom) &&
+        (!dueDateTo || p.payment_date <= dueDateTo)
+    );
+  };
+
   // "Achievements": everything already renewed this cycle — full or partial payment, owner's own
-  // rule — with no date restriction, since this tab is the completed record, not a working queue.
+  // rule — within the shared From/To range (2026-12-04; was unrestricted before that).
   const achievedClients = useMemo(() => {
     return amRenewalClients.filter(
-      (c) => hasCyclePayment(c) && matchesServiceFilter(c) && matchesDurationFilter(c) && matchesCompanyFilter(c)
+      (c) =>
+        hasCyclePayment(c) &&
+        matchesAchievedDateFilter(c) &&
+        matchesServiceFilter(c) &&
+        matchesDurationFilter(c) &&
+        matchesCompanyFilter(c)
     );
-  }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter, companyFilter]);
+  }, [amRenewalClients, clientRenewalPayments, serviceFilter, durationFilter, companyFilter, dueDateFrom, dueDateTo]);
 
   const achievementsPageCount = Math.max(1, Math.ceil(achievedClients.length / ACHIEVEMENTS_PAGE_SIZE));
   // Clamp rather than reset-on-every-filter-change: a filter narrowing the list past the current
@@ -907,10 +943,22 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               </option>
             ))}
           </select>
-          {activeSubTab === 'due' && (
+          {/* Owner's 2026-12-04 request: every tab on this page (not just Due) should have this
+              same date-range filter, and they should all "listen to each other" — i.e. one shared
+              range, not a separate one per tab. Reusing dueDateFrom/dueDateTo as-is (rather than
+              adding per-tab state) is what makes that sharing automatic: moving the range from any
+              tab changes what the others show too. Each tab applies it to whichever date field
+              actually means something for that tab's own rows (see achievedClients/
+              amRenewalUpsellEvents/amRenewalNewClientEvents below) — only the label here is
+              generic now instead of "Due from/to", since the same control means something
+              different depending on which tab is open. */}
+          {(activeSubTab === 'due' ||
+            activeSubTab === 'achievements' ||
+            activeSubTab === 'new_client' ||
+            activeSubTab === 'upsell') && (
             <>
               <label className="flex flex-col text-[10px] text-stone-500">
-                Due from
+                From
                 <input
                   type="date"
                   value={dueDateFrom}
@@ -919,7 +967,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 />
               </label>
               <label className="flex flex-col text-[10px] text-stone-500">
-                Due to
+                To
                 <input
                   type="date"
                   value={dueDateTo}
