@@ -864,6 +864,20 @@ export interface ServiceTeamSizeRecord {
   updated_at: string;
 }
 
+// report_images (2026-12-04) — an image inserted manually by whoever is editing a report's draft
+// text, at an arbitrary point in that text (not one that arrived automatically via a linked
+// task's own attachments). Same shape as TaskAttachmentRecord/DailyLogAttachmentRecord.
+export interface ReportImageRecord {
+  id: string;
+  report_id: string;
+  storage_path: string;
+  filename: string;
+  file_size: number;
+  mime_type: string;
+  uploaded_by: string;
+  uploaded_at: string;
+}
+
 // renewal_employee_targets — one row per employee per month, set by that employee's manager or
 // team lead (never by the employee themselves). "Achieved" is never stored: the Renewals page
 // derives it by summing client_renewal_payments.amount_paid for that employee/month. See

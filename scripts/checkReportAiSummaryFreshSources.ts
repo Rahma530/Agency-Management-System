@@ -30,26 +30,33 @@ if (engine.includes('export async function ensureComparisonForSummary')) {
   throw new Error('reportingEngine.ts still exports the shared ensureComparisonForSummary reuse-shortcut.');
 }
 
-// AI Summary (redesigned 2026-11-07 — now the STRUCTURED_CLIENT_REPORT restructuring action, not
-// the old CAMPAIGN_SUMMARY per-line rephrase) must fetch the server-authorized original manifest
-// on every click and compose its sections solely from that fresh result (plus whatever
-// grouping/rephrase state this same session already produced from an earlier fresh fetch —
-// activeWorkLogGroups), never directly from draft text, a saved source ledger, or an old preview.
+// AI Summary was redesigned 2026-11-07 (STRUCTURED_CLIENT_REPORT restructuring instead of the
+// old CAMPAIGN_SUMMARY per-line rephrase), then REVISED AGAIN 2026-12-03 after the owner reported
+// that every click was discarding manual wording edits already sitting in the draft box and
+// rebuilding from the raw, unedited source records instead — exactly the opposite of what this
+// check used to require. It now reads the CURRENT draftText (manual edits included) via
+// parseReportContentIntoParagraphs and must NOT re-fetch a fresh manifest or recompose it via
+// composeManifestContent inside this action — doing either would silently revert the very edits
+// the 2026-12-03 fix exists to preserve. (handleGenerateComparison's own fresh-fetch requirement,
+// checked further below, is a different action — the normal "Compare" path — and is unaffected.)
+// End boundary is requestAiSummary's own closing brace, not the next named const (groupSimilarEntries
+// and revertToOriginalSources both sit between requestAiSummary and applySuggestion today and both
+// legitimately call fetchSourceManifest()/composeManifestContent() themselves — a boundary that swept
+// past them into either would wrongly pick those calls up as if they belonged to requestAiSummary).
 const requestStart = workspace.indexOf('const requestAiSummary = async () =>');
-const requestEnd = workspace.indexOf('\n  const applySuggestion', requestStart);
+const requestEnd = workspace.indexOf('\n  // "Group similar entries"', requestStart);
 const requestBody = workspace.slice(requestStart, requestEnd);
 if (requestStart < 0 || requestEnd < 0
-  || !requestBody.includes('const manifest = await fetchSourceManifest();')
-  || !requestBody.includes('composeManifestContent(')
-  || !requestBody.includes('activeWorkLogGroups,')
-  || requestBody.indexOf('fetchSourceManifest()') > requestBody.indexOf('onGenerateStructuredReport(')
+  || !requestBody.includes('parseReportContentIntoParagraphs(draftText)')
+  || !requestBody.includes('onGenerateStructuredReport(')
+  || requestBody.includes('fetchSourceManifest()')
+  || requestBody.includes('composeManifestContent(')
   || workspace.includes('const workItemsForAiSummary')
   || workspace.includes('previewManifest ? previewManifest.sources : sources')) {
-  throw new Error('AI Summary does not start each request from a newly fetched original source manifest.');
+  throw new Error('AI Summary no longer reads the current draft text as-is (manual edits included) before sending it to the AI.');
 }
-if (!workspace.includes('Every click starts from the live original source records under fetchSourceManifest')
-  || !workspace.includes('never reads draftText, report_content_versions, or a prior summary')) {
-  throw new Error('AI source boundary between originals, report text, and prior summaries is undocumented.');
+if (!workspace.includes('AI Summary now reads the CURRENT draftText')) {
+  throw new Error('The 2026-12-03 draft-text-preserving behavior for AI Summary is undocumented.');
 }
 
 // Compare remains available, but the workspace opens as a normal period summary.
@@ -80,4 +87,4 @@ if (handlerStart < 0 || handlerEnd < 0
   throw new Error('handleGenerateComparison no longer fetches fresh clients/campaigns/tasks/social_insights/seo_insights before computing metrics.');
 }
 
-console.log('OK: AI Summary always rebuilds its source manifest and comparison per click (ReportsHub.tsx and ClientDashboard.tsx alike), computes over freshly-fetched data rather than stale React state, does not feed prior report text back into AI, and Compare is off by default.');
+console.log('OK: the Compare/period-summary AI generation path (ReportsHub.tsx and ClientDashboard.tsx alike) still always rebuilds its source manifest and comparison per click rather than reusing a same-period row or stale React state and Compare is off by default, while the per-report draft workspace\'s AI Summary action (requestAiSummary, revised 2026-12-03) deliberately reads the CURRENT draft text — manual edits included — instead of re-fetching a fresh manifest.');

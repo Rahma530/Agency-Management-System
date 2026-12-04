@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, CheckCircle2, Download, FilePenLine, Save, Sparkles, Trash2, X } from 'lucide-react';
+import { Archive, CheckCircle2, Download, FilePenLine, Image as ImageIcon, Save, Sparkles, Trash2, X } from 'lucide-react';
 import {
   AssignmentRecord,
   ClientRecord,
@@ -7,6 +7,7 @@ import {
   ExtraNoteRecord,
   ReportAiSuggestionRecord,
   ReportContentVersionRecord,
+  ReportImageRecord,
   ReportRecord,
   ReportSourceItemRecord,
   ServiceType,
@@ -15,7 +16,7 @@ import {
   TaskRecord,
   UserRecord,
 } from '../../types/database';
-import { supabase, supabaseRaw } from '../../lib/supabase';
+import { supabase, supabaseRaw, buildReportImageStoragePath } from '../../lib/supabase';
 import { formatLocalCalendarDate, parseReportPeriodRange, resolveReportPeriod, resolveReportTypeLabel, resolveReportTypeLabelForGranularity, ReportGranularity } from '../../lib/reportPeriods';
 import {
   collectClientReportSources, collectEmployeeReportSources, dedupeIdenticalWorkLogs, EmployeeClientScopeMode,
@@ -160,6 +161,12 @@ interface SourceManifest { source_hash: string; source_count: number; sources: A
 // report is actually opened and reviewed in, not as a promise it works forever. This is a known,
 // accepted limitation (documented in the PR), not something to chase further here.
 const ATTACHMENT_LINK_TTL_SECONDS = 60 * 60 * 24 * 30;
+
+// report-images bucket (2026-12-04) — same allowed types/size cap as the storage.buckets row
+// itself (20270220000000_report_images.sql); checked client-side too so a rejected upload fails
+// fast with a clear message instead of only after a round trip to Storage.
+const REPORT_IMAGE_ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml'];
+const REPORT_IMAGE_MAX_BYTES = 52428800;
 
 async function fetchTaskAttachmentLinks(taskIds: string[]): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
@@ -504,6 +511,15 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
   const [clientSearch, setClientSearch] = useState('');
   const [creatorNote, setCreatorNote] = useState('');
   const [draftText, setDraftText] = useState('');
+  // Insert Image (2026-12-04): draftTextareaRef reads the textarea's own selectionStart/End at
+  // the moment "Insert Image" is clicked — selection is DOM state, not React state, so there's no
+  // other reliable way to know where the cursor currently sits. imageFileInputRef is the hidden
+  // <input type="file"> the visible button proxies a click to (styling a native file input
+  // directly is unreliable across browsers; this is the standard workaround). isUploadingImage
+  // only disables the button/shows "Uploading…" — it never blocks typing elsewhere in the draft.
+  const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
   // The currently-active per-log "grouping" state for the work-log lines in the editor: which
   // source_ids are merged together (same shape WorkItemGroup already uses for "Group similar
   // entries"), and what text currently represents each group — raw original wording for an
@@ -933,6 +949,89 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       setMessage('Unable to save this version. Your current editor text has not been cleared.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Insert Image (2026-12-04, owner request): upload a picture to the private 'report-images'
+  // bucket and splice a signed link to it into draftText at wherever the cursor currently sits —
+  // not only appended at the end. The link is just plain text, the same shape every other
+  // attachment link in this draft already takes (ReportContentPreview/loadEmbeddableImages both
+  // recognize ANY link in the text, regardless of which bucket it came from), so it needs no
+  // special handling anywhere else: it previews, exports, and persists (via the ordinary Save
+  // draft/Save version buttons, same as any other manual text edit) exactly like a pulled
+  // attachment link does. Requires selectedReport to already exist (report_images.report_id is a
+  // real foreign key) — same "the parent row must exist first" constraint
+  // handleUploadDailyLogAttachment's own comment documents for daily log attachments.
+  const handleInsertImage = async (file: File) => {
+    if (!selectedReport) {
+      setMessage('Save this draft at least once before inserting an image.');
+      return;
+    }
+    if (!REPORT_IMAGE_ALLOWED_MIME_TYPES.includes(file.type)) {
+      setMessage('Only JPEG, PNG, GIF, WEBP, or SVG images can be inserted.');
+      return;
+    }
+    if (file.size > REPORT_IMAGE_MAX_BYTES) {
+      setMessage('That image is larger than the 50MB limit.');
+      return;
+    }
+    setIsUploadingImage(true);
+    setMessage(null);
+    try {
+      const imageId = `rimg-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 6)}`;
+      const storagePath = buildReportImageStoragePath(selectedReport.id, imageId, file.name);
+
+      const { error: uploadError } = await supabase.storage
+        .from('report-images')
+        .upload(storagePath, file, { contentType: file.type });
+      if (uploadError) throw uploadError;
+
+      const newImagePayload: ReportImageRecord = {
+        id: imageId,
+        report_id: selectedReport.id,
+        storage_path: storagePath,
+        filename: file.name,
+        file_size: file.size,
+        mime_type: file.type,
+        uploaded_by: currentUser.id,
+        uploaded_at: new Date().toISOString(),
+      };
+      const { error: insertError } = await supabase.from('report_images').insert([newImagePayload]);
+      if (insertError) {
+        await supabase.storage.from('report-images').remove([storagePath]);
+        throw insertError;
+      }
+
+      const { data: signedData, error: signError } = await supabase.storage
+        .from('report-images')
+        .createSignedUrl(storagePath, ATTACHMENT_LINK_TTL_SECONDS);
+      if (signError || !signedData?.signedUrl) throw signError || new Error('No signed URL returned.');
+
+      // Splice at the cursor (falls back to appending at the end if the textarea ref isn't
+      // mounted yet, e.g. while the "Loading saved report content…" placeholder is showing) —
+      // never just appended, so it lands exactly where the person was typing.
+      const textarea = draftTextareaRef.current;
+      const cursor = textarea ? textarea.selectionStart : draftText.length;
+      const before = draftText.slice(0, cursor);
+      const after = draftText.slice(cursor);
+      const needsLeadingBreak = before.length > 0 && !before.endsWith('\n');
+      const needsTrailingBreak = after.length > 0 && !after.startsWith('\n');
+      const inserted = `${needsLeadingBreak ? '\n' : ''}${signedData.signedUrl}${needsTrailingBreak ? '\n' : ''}`;
+      const nextText = before + inserted + after;
+      setDraftText(nextText);
+      // Restore focus with the cursor right after the inserted link, so typing a caption
+      // immediately afterward continues naturally instead of landing at the end of the box.
+      const nextCursor = before.length + inserted.length;
+      requestAnimationFrame(() => {
+        textarea?.focus();
+        textarea?.setSelectionRange(nextCursor, nextCursor);
+      });
+      setMessage('Image inserted — remember to Save draft/Save version to keep it.');
+    } catch (err) {
+      console.error('report_images insert error:', err);
+      setMessage('Unable to insert that image. Confirm the report-images migration is applied.');
+    } finally {
+      setIsUploadingImage(false);
     }
   };
 
@@ -1431,7 +1530,37 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       ) : detailsError ? (
         <div className="min-h-32 rounded-xl border border-red-900/50 bg-red-950/20 flex items-center justify-center text-xs text-red-200 px-4 text-center">{detailsError}</div>
       ) : (
-        <textarea dir="auto" readOnly={selectedReport?.status === 'final' || !!selectedReport?.archived_at} value={draftText} onChange={(event) => setDraftText(event.target.value)} placeholder="Pull sources or select a saved report" className="w-full min-h-56 px-3 py-3 rounded-xl text-sm bg-[#100c1c] border border-purple-900/50 text-white read-only:text-stone-200 read-only:cursor-default" />
+        <div className="space-y-1.5">
+          <textarea ref={draftTextareaRef} dir="auto" readOnly={selectedReport?.status === 'final' || !!selectedReport?.archived_at} value={draftText} onChange={(event) => setDraftText(event.target.value)} placeholder="Pull sources or select a saved report" className="w-full min-h-56 px-3 py-3 rounded-xl text-sm bg-[#100c1c] border border-purple-900/50 text-white read-only:text-stone-200 read-only:cursor-default" />
+          {/* Insert Image (2026-12-04): inserts at the cursor, not just appended — see
+              handleInsertImage's own comment. Needs selectedReport (a real report_id) to exist,
+              same "save the parent row first" constraint every other attachment feature in this
+              app already has, so it's hidden (not merely disabled) before the first save. */}
+          {selectedReport && selectedReport.status !== 'final' && !selectedReport.archived_at && (
+            <div className="flex items-center gap-2">
+              <input
+                ref={imageFileInputRef}
+                type="file"
+                accept={REPORT_IMAGE_ALLOWED_MIME_TYPES.join(',')}
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void handleInsertImage(file);
+                }}
+              />
+              <button
+                type="button"
+                disabled={busy || isUploadingImage}
+                onClick={() => imageFileInputRef.current?.click()}
+                title="Insert a picture at the cursor's current position in the draft text above"
+                className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-stone-900 text-stone-300 border border-stone-700 disabled:opacity-50"
+              >
+                <ImageIcon className="w-3.5 h-3.5 inline mr-1" />{isUploadingImage ? 'Uploading…' : 'Insert image'}
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Live preview of the draft text above — shows exactly what the PDF/HTML export will

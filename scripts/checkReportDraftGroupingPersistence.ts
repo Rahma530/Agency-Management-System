@@ -1,9 +1,10 @@
 // Static source-text checks (same style as checkReportAiSummaryFreshSources.ts) for the fix where
 // "AI Summary" and "Group similar entries" used to silently undo each other: AI Summary always
 // rebuilt one work item per raw log row (losing any earlier merge), and Group similar entries
-// always re-read each log's raw original text (losing any earlier AI rephrase). Both actions now
-// read and update a shared activeWorkLogGroups state instead, so running one after the other
-// carries the other's result forward rather than discarding it.
+// always re-read each log's raw original text (losing any earlier AI rephrase). Group similar
+// entries still reads and updates the shared activeWorkLogGroups state to fix this on its side.
+// AI Summary's own side of this (2026-11-07) was superseded 2026-12-03: it no longer takes
+// activeWorkLogGroups as an input at all — see the comment above the aiBody check below for why.
 import fs from 'node:fs';
 
 const workspace = fs.readFileSync('src/components/reporting/ReportDraftWorkspace.tsx', 'utf8').replace(/\r\n/g, '\n');
@@ -29,20 +30,24 @@ if (helperStart < 0 || helperEnd < 0
 }
 
 // requestAiSummary was redesigned 2026-11-07 (STRUCTURED_CLIENT_REPORT restructuring instead of a
-// CAMPAIGN_SUMMARY per-line rephrase — see its own comment in ReportDraftWorkspace.tsx): it still
-// reads the currently active grouping as an INPUT to composeManifestContent (so a prior "Group
-// similar entries" merge is preserved in what the AI sees), but — since its output is now fully
-// AI-synthesized prose, not a 1:1 rephrase of each original line — it no longer has a well-defined
-// "same grouping, new wording" to carry forward, so it deliberately resets activeWorkLogGroups to
-// undefined afterward instead of fabricating a stale mapping.
+// CAMPAIGN_SUMMARY per-line rephrase), then REVISED AGAIN 2026-12-03 after the owner reported that
+// every click was discarding manual wording edits already sitting in the draft box: it now reads
+// the CURRENT draftText directly (parseReportContentIntoParagraphs) instead of recomposing from
+// composeManifestContent + activeWorkLogGroups — whatever grouping was already merged into the
+// on-screen text simply comes along as part of that text, with no separate activeWorkLogGroups
+// input needed. It still resets activeWorkLogGroups to undefined afterward (unchanged from the
+// 2026-11-07 reasoning below): since its output is fully AI-synthesized prose, not a 1:1 rephrase
+// of each original line, it has no well-defined "same grouping, new wording" to carry forward, so
+// a later Group click starts clean rather than reusing a now-stale mapping.
 const aiStart = workspace.indexOf('const requestAiSummary = async () =>');
 const aiEnd = workspace.indexOf('\n  // "Group similar entries"', aiStart);
 const aiBody = workspace.slice(aiStart, aiEnd);
 if (aiStart < 0 || aiEnd < 0
-  || !aiBody.includes('activeWorkLogGroups,')
-  || !aiBody.includes('composeManifestContent(')
+  || !aiBody.includes('parseReportContentIntoParagraphs(draftText)')
+  || aiBody.includes('activeWorkLogGroups,')
+  || aiBody.includes('composeManifestContent(')
   || !aiBody.includes('setDraftTextWithUndo(serializeStructuredReportText(restoredResult), undefined);')) {
-  throw new Error('AI Summary no longer composes from the active grouping, or no longer resets it afterward as designed.');
+  throw new Error('AI Summary no longer reads the current draft text directly, or no longer resets the active grouping afterward as designed.');
 }
 
 // groupSimilarEntries must read each log's CURRENTLY active text (an AI Summary's rephrase, if one
@@ -67,4 +72,4 @@ if (!workspace.includes('const [undoSnapshot, setUndoSnapshot] = useState<{ text
   throw new Error('Undo no longer restores the active grouping/rephrase state alongside the draft text.');
 }
 
-console.log('OK: AI Summary composes from (and then deliberately resets) the active grouping, Group similar entries groups from whatever text is currently active, and Undo restores both text and grouping together.');
+console.log('OK: AI Summary (revised 2026-12-03) reads the current draft text directly and then deliberately resets the active grouping, Group similar entries groups from whatever text is currently active, and Undo restores both text and grouping together.');
