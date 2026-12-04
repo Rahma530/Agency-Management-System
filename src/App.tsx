@@ -4334,7 +4334,15 @@ export default function App() {
         }),
       ]);
 
-      // Batch 5 — contracts/renewals + remaining attachment/connection tables.
+      // Batch 5 — contracts/renewals core tables.
+      //
+      // 2026-12-04 perf note: this batch used to carry 10 queries (everything now split across
+      // Batch 5 and Batch 6 below), silently grown past the "up to 6 fetches each" cap this
+      // function's own top comment documents, one small addition at a time as the upsell/team-size
+      // features landed on 2026-12-02/03 without anyone re-splitting it. Ten queries racing in one
+      // Promise.all (one of them, daily_log_attachments, itself paginating into further round
+      // trips via fetchAllRows) is exactly the kind of connection-count spike that cap exists to
+      // avoid — re-split back under the cap here, no change to what any of these fetches do.
       await Promise.all([
         runTask('client contracts', async () => {
           const { data: contractData, error: contractErr } = await supabase.from('client_contracts').select('*');
@@ -4379,6 +4387,11 @@ export default function App() {
             setUpsellServiceOptions(upsellOptionData as UpsellServiceOption[]);
           }
         }),
+      ]);
+
+      // Batch 6 — remaining renewal/attachment/connection tables (split out of Batch 5, see its
+      // comment above).
+      await Promise.all([
         // service_team_sizes (2026-12-03) — RLS-scoped the same way as the Team Size column
         // itself (service_team_sizes_select_rls).
         runTask('service team sizes', async () => {
