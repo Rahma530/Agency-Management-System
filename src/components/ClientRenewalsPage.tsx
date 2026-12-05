@@ -668,6 +668,45 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     return users.find((u) => u.id === id)?.name || id;
   };
 
+  // Shared Save/Delete handlers for the Upsell tab's inline Edit/Delete — used by both the
+  // desktop table and the phone card layout below, so the two can never drift apart.
+  const saveUpsellEdit = async (event: ClientUpsellEventRecord, client: ClientRecord | undefined) => {
+    const valueNum = Number(upsellValueInput);
+    if (!upsellValueInput || Number.isNaN(valueNum) || valueNum <= 0) {
+      setUpsellRowError({ id: event.id, message: 'Enter a positive renewal value.' });
+      return;
+    }
+    setUpsellBusyId(event.id);
+    setUpsellRowError(null);
+    try {
+      await onUpdateUpsellEvent(event.id, {
+        services: client ? getClientServices(client) : [],
+        other_services: client ? getClientCustomServices(client) : [],
+        renewal_value: valueNum,
+        added_service: (event.services_added[0] as ServiceType) ?? null,
+        added_other_service: event.other_services_added[0] ?? null,
+      });
+      setEditingUpsellId(null);
+    } catch (err) {
+      setUpsellRowError({ id: event.id, message: err instanceof Error ? err.message : 'Could not save this Upsell.' });
+    } finally {
+      setUpsellBusyId(null);
+    }
+  };
+
+  const deleteUpsellEvent = async (event: ClientUpsellEventRecord, clientName: string) => {
+    if (!window.confirm(`Delete this Upsell (+${event.added_value.toLocaleString()}) for "${clientName}"? This cannot be undone.`)) return;
+    setUpsellBusyId(event.id);
+    setUpsellRowError(null);
+    try {
+      await onDeleteUpsellEvent(event.id);
+    } catch (err) {
+      setUpsellRowError({ id: event.id, message: err instanceof Error ? err.message : 'Could not delete this Upsell.' });
+    } finally {
+      setUpsellBusyId(null);
+    }
+  };
+
   // Most clients have no client_renewal_payments row yet (renewal_value/duration only get set
   // once a payment is logged through this page), so fall back to the client's existing contract
   // fields — the real figures already on record for them — instead of showing a blank dash for
@@ -1571,7 +1610,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           Upsell below. Doesn't feed Team Performance on its own — only a client's later renewal
           payments/Upsells do — this is purely a log of who brought the client in and when. */}
       {activeSubTab === 'new_client' && (
-        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
+        <div className="hidden md:block rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
@@ -1632,12 +1671,72 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         </div>
       )}
 
+      {/* Phone layout for New Client — stacked cards, same pattern as Due/Renewal's own mobile
+          layout above. Shown only under md. */}
+      {activeSubTab === 'new_client' && (
+        <div className="md:hidden space-y-2.5">
+          {amRenewalNewClientEvents.map((client) => {
+            const registeredByUser = users.find((u) => u.id === client.am_renewal_registered_by);
+            const servicesLabel = getClientServices(client).map((s) => SERVICE_LABELS[s] || s).join(', ') || '—';
+            return (
+              <div key={client.id} className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-3.5 space-y-2.5">
+                <div className="font-bold text-stone-200 text-sm">{client.name}</div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Date Registered</div>
+                    <div className="text-stone-300 font-mono">{(client.created_at || '').slice(0, 10)}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Contract Value</div>
+                    <div className="text-stone-200 font-mono">{(client.contract_value ?? 0).toLocaleString()}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Services</div>
+                    <div className="text-stone-300">{servicesLabel}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Registered By</div>
+                    <div className="text-stone-300">{registeredByUser?.name || client.am_renewal_registered_by}</div>
+                  </div>
+                </div>
+                <div className="pt-1 border-t border-stone-800/50">
+                  <button
+                    onClick={async () => {
+                      if (!window.confirm(`Remove "${client.name}" from the New Client log? This only clears the "registered here" flag — it does NOT delete the client itself.`)) return;
+                      setNewClientUndoError(null);
+                      try {
+                        await onUndoClientRenewalRegistration(client.id);
+                      } catch (err) {
+                        setNewClientUndoError({
+                          id: client.id,
+                          message: err instanceof Error ? err.message : 'Could not undo this registration.',
+                        });
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50"
+                    title="Clears this client's 'registered via AM Renewal' flag only — does not delete the client"
+                  >
+                    Undo
+                  </button>
+                  {newClientUndoError?.id === client.id && (
+                    <p className="text-[11px] text-rose-400 mt-1">{newClientUndoError.message}</p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {amRenewalNewClientEvents.length === 0 && (
+            <p className="text-center text-stone-500 text-xs py-6">No clients registered here yet.</p>
+          )}
+        </div>
+      )}
+
       {/* Upsell — its own tab (2026-12-03): a history of every Upsell logged for this viewer's
           clients, distinct from the Due/Achievements renewal timeline above. Added_value — the
           delta an Upsell added, not the client's whole new total — is what also counts toward
           this same AM's Team Performance "Achieved" figure. */}
       {activeSubTab === 'upsell' && (
-        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
+        <div className="hidden md:block rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
@@ -1695,32 +1794,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                           </button>
                           <button
                             disabled={upsellBusyId === event.id}
-                            onClick={async () => {
-                              const valueNum = Number(upsellValueInput);
-                              if (!upsellValueInput || Number.isNaN(valueNum) || valueNum <= 0) {
-                                setUpsellRowError({ id: event.id, message: 'Enter a positive renewal value.' });
-                                return;
-                              }
-                              setUpsellBusyId(event.id);
-                              setUpsellRowError(null);
-                              try {
-                                await onUpdateUpsellEvent(event.id, {
-                                  services: client ? getClientServices(client) : [],
-                                  other_services: client ? getClientCustomServices(client) : [],
-                                  renewal_value: valueNum,
-                                  added_service: (event.services_added[0] as ServiceType) ?? null,
-                                  added_other_service: event.other_services_added[0] ?? null,
-                                });
-                                setEditingUpsellId(null);
-                              } catch (err) {
-                                setUpsellRowError({
-                                  id: event.id,
-                                  message: err instanceof Error ? err.message : 'Could not save this Upsell.',
-                                });
-                              } finally {
-                                setUpsellBusyId(null);
-                              }
-                            }}
+                            onClick={() => saveUpsellEdit(event, client)}
                             className="px-2 py-1 rounded-lg text-xs font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50"
                           >
                             Save
@@ -1754,21 +1828,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                           </button>
                           <button
                             disabled={upsellBusyId === event.id}
-                            onClick={async () => {
-                              if (!window.confirm(`Delete this Upsell (+${event.added_value.toLocaleString()}) for "${client?.name || event.client_id}"? This cannot be undone.`)) return;
-                              setUpsellBusyId(event.id);
-                              setUpsellRowError(null);
-                              try {
-                                await onDeleteUpsellEvent(event.id);
-                              } catch (err) {
-                                setUpsellRowError({
-                                  id: event.id,
-                                  message: err instanceof Error ? err.message : 'Could not delete this Upsell.',
-                                });
-                              } finally {
-                                setUpsellBusyId(null);
-                              }
-                            }}
+                            onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
                             className="px-2 py-1 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
                           >
                             Delete
@@ -1796,12 +1856,115 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         </div>
       )}
 
+      {/* Phone layout for Upsell — stacked cards, same Edit/Delete logic as the desktop table
+          above (via saveUpsellEdit/deleteUpsellEvent), so the two can't drift apart. */}
+      {activeSubTab === 'upsell' && (
+        <div className="md:hidden space-y-2.5">
+          {amRenewalUpsellEvents.map((event) => {
+            const client = clients.find((c) => c.id === event.client_id);
+            const recordedByUser = users.find((u) => u.id === event.recorded_by);
+            const addedLabel =
+              [...event.services_added.map((s) => SERVICE_LABELS[s] || s), ...event.other_services_added].join(', ') ||
+              '—';
+            const isCurrent = !!client && (client.renewal_value ?? client.contract_value ?? null) === event.new_renewal_value;
+            const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
+            const isEditing = editingUpsellId === event.id;
+            return (
+              <div key={event.id} className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-3.5 space-y-2.5">
+                <div className="font-bold text-stone-200 text-sm">{client?.name || event.client_id}</div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Date</div>
+                    <div className="text-stone-300 font-mono">{event.created_at.slice(0, 10)}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Added Value</div>
+                    <div className="text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Service Added</div>
+                    <div className="text-stone-300">{addedLabel}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">New Renewal Value</div>
+                    {isEditing ? (
+                      <input
+                        type="number"
+                        value={upsellValueInput}
+                        onChange={(e) => setUpsellValueInput(e.target.value)}
+                        className="w-full mt-1 px-2 py-1 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                      />
+                    ) : (
+                      <div className="text-stone-200 font-mono">{event.new_renewal_value.toLocaleString()}</div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Recorded By</div>
+                    <div className="text-stone-300">{recordedByUser?.name || event.recorded_by}</div>
+                  </div>
+                </div>
+                <div className="pt-1 border-t border-stone-800/50">
+                  {isEditing ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => {
+                          setEditingUpsellId(null);
+                          setUpsellRowError(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-xs text-stone-300 bg-stone-800/60"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        disabled={upsellBusyId === event.id}
+                        onClick={() => saveUpsellEdit(event, client)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  ) : isCurrent ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => {
+                          setEditingUpsellId(event.id);
+                          setUpsellValueInput(String(event.new_renewal_value));
+                          setUpsellRowError(null);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-xs text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        disabled={upsellBusyId === event.id}
+                        onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-stone-500" title="A later renewal or Upsell has already happened for this client — this one can no longer be edited or deleted directly.">
+                      Locked
+                    </span>
+                  )}
+                  {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
+                </div>
+              </div>
+            );
+          })}
+          {amRenewalUpsellEvents.length === 0 && (
+            <p className="text-center text-stone-500 text-xs py-6">No Upsells recorded yet.</p>
+          )}
+        </div>
+      )}
+
       {/* Achievements — the NEW combined feed (owner's 2026-12-05 request): Renewal + Upsell +
           New Client together, each row tagged by type and showing who did it. The pure
           cycle-renewal list (the old "Achievements" tab) lives on under the "Renewal" button
           above, completely unchanged — this is purely additive. */}
       {activeSubTab === 'all_achievements' && (
-        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
+        <div className="hidden md:block rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
@@ -1844,6 +2007,51 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Phone layout for the combined Achievements feed — stacked cards, same type badge/colors
+          as the desktop table above. */}
+      {activeSubTab === 'all_achievements' && (
+        <div className="md:hidden space-y-2.5">
+          {combinedAchievementRows.map((row) => {
+            const recordedByUser = row.recordedByUserId ? users.find((u) => u.id === row.recordedByUserId) : null;
+            const typeBadgeClass =
+              row.type === 'Renewal'
+                ? 'bg-emerald-700/60 text-emerald-200'
+                : row.type === 'Upsell'
+                  ? 'bg-amber-700/60 text-amber-200'
+                  : 'bg-purple-700/60 text-purple-200';
+            return (
+              <div key={row.key} className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="font-bold text-stone-200 text-sm">{row.client.name}</div>
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${typeBadgeClass}`}>{row.type}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Date</div>
+                    <div className="text-stone-300 font-mono">{row.date || '—'}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Value</div>
+                    <div className="text-stone-200 font-mono">{row.value != null ? row.value.toLocaleString() : '—'}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Detail</div>
+                    <div className="text-stone-300">{row.detail}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Recorded By</div>
+                    <div className="text-stone-300">{recordedByUser?.name || row.recordedByUserId || '—'}</div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          {combinedAchievementRows.length === 0 && (
+            <p className="text-center text-stone-500 text-xs py-6">No events in this range yet.</p>
+          )}
         </div>
       )}
 
