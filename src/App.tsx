@@ -8388,13 +8388,15 @@ export default function App() {
     showNotification('Payment record deleted.');
   };
 
-  // AM Renewal page's "Upsell" event (reworked 2026-12-03, see 20270229000000_client_upsell_events.sql):
-  // adds a service to a client's package mid-cycle and bumps renewal_value — distinct from a
-  // monthly renewal (client_renewal_events/client_renewal_payments), which only happens at the end
-  // of the client's current period. Used to just be a generic update_client_details patch with no
-  // record of the Upsell itself anywhere; now goes through record_client_upsell, which keeps that
-  // history (for the new Upsell tab) AND credits the recording AM in Team Performance via
-  // added_value (the delta the Upsell added, never the client's whole new total).
+  // AM Renewal page's "Upsell" event (reworked 2026-12-03, see 20270229000000_client_upsell_events.sql,
+  // then decoupled from the client record entirely on 2026-12-05, see
+  // 20270237000000_upsell_decoupled_from_client_record.sql): a purely historical, financial-credit
+  // log entry — "this AM brought in this much extra, on this date" — for the Upsell tab and Team
+  // Performance's added_value (the delta the Upsell added, never the client's whole new total).
+  // Owner's 2026-12-05 decision: it NEVER automatically changes the client's actual services or
+  // contract/renewal value, on record, edit or delete — only the AM or Management changes those,
+  // deliberately, through Edit Client. record_client_upsell itself no longer writes to
+  // public.clients at all, so neither does this optimistic update.
   const handleRecordRenewalUpsell = async (
     clientId: string,
     patch: {
@@ -8421,21 +8423,18 @@ export default function App() {
       console.error('record_client_upsell error:', error);
       throw error;
     }
-    const result = data as { event_id?: string; added_value?: number } | null;
-    setClients((prev) =>
-      prev.map((c) =>
-        c.id === clientId
-          ? { ...c, services: patch.services, other_services: patch.other_services, renewal_value: patch.renewal_value, contract_value: patch.renewal_value }
-          : c
-      )
-    );
+    const result = data as { event_id?: string; added_value?: number; previous_value?: number | null } | null;
     if (result?.event_id) {
       const newEvent: ClientUpsellEventRecord = {
         id: result.event_id,
         client_id: clientId,
         services_added: patch.added_service ? [patch.added_service] : [],
         other_services_added: patch.added_other_service ? [patch.added_other_service] : [],
-        previous_renewal_value: clients.find((c) => c.id === clientId)?.renewal_value ?? null,
+        // Owner's 2026-12-05 fix: this must be whatever the RPC itself chained off (the latest
+        // still-in-cycle Upsell's own new_renewal_value, if one exists — never the client's live
+        // value, which no longer moves with each Upsell) — using the RPC's own figure keeps this
+        // correct even when an earlier, not-yet-applied Upsell already exists for this client.
+        previous_renewal_value: result.previous_value ?? null,
         new_renewal_value: patch.renewal_value,
         added_value: result.added_value ?? 0,
         recorded_by: authenticatedUser?.id || '',
@@ -8443,24 +8442,19 @@ export default function App() {
       };
       setClientUpsellEvents((prev) => [...prev, newEvent]);
     }
-    showNotification('Upsell recorded.');
+    showNotification('Upsell recorded — remember to also update the contract/services via Edit Client if this is being applied now.');
   };
 
   // Owner's 2026-12-05 request: edit/undo an Upsell, open to anyone who can see this page (no
   // ownership check — see 20270232000000_upsell_edit_delete_and_new_client_undo.sql for why).
-  // The RPC itself rejects the edit/delete if a later renewal or Upsell has already moved the
-  // client's value on, so this can surface as a thrown error the caller should show the user.
-  // Owner's 2026-12-05 correction: an Upsell and a renewal are unrelated business events —
-  // they only happen to share the same clients.renewal_value/contract_value column as an
-  // implementation detail. So Edit is now available on EVERY Upsell, always (never "Locked").
-  // What's conditional is only whether this edit also touches the client's live current value:
-  // the RPC (20270235000000_upsell_edit_per_cycle_window.sql) scopes its recompute to this
-  // Upsell's own "cycle window" (bounded by the next renewal after it, if any) and returns
-  // applied_to_client = true only when this Upsell is still part of the client's current,
-  // not-yet-renewed cycle. If a later renewal has already happened, the edit still saves (the
-  // historical record is corrected) but the client's live value is left untouched, since it no
-  // longer derives from this chain. The patch's services/added_service fields are still sent
-  // (kept for the RPC's existing signature) but are ignored server-side.
+  // Owner's 2026-12-05 decision (the decisive one): an Upsell edit NEVER touches the client's
+  // actual services or contract/renewal value any more — only the AM/Management changes those,
+  // deliberately, through Edit Client. This correction (20270237000000) retires the whole
+  // "applied_to_client" cycle-sync-to-clients mechanism from 20270235000000 — Edit now only ever
+  // corrects THIS Upsell's own recorded figures (and, so the chain stays self-consistent, the
+  // other Upsells still inside the same cycle that were chained off it), never `clients` itself.
+  // Available on every Upsell, always — never "Locked". The patch's services/added_service
+  // fields are still sent (kept for the RPC's existing signature) but are ignored server-side.
   const handleUpdateClientUpsellEvent = async (
     eventId: string,
     patch: {
@@ -8487,73 +8481,37 @@ export default function App() {
       console.error('update_client_upsell_event error:', error);
       throw error;
     }
-    const result = data as { delta?: number; applied_to_client?: boolean } | null;
-    const delta = result?.delta ?? 0;
-    const appliedToClient = result?.applied_to_client ?? false;
-    const event = clientUpsellEvents.find((e) => e.id === eventId);
-    if (event) {
-      // Only touch the client's live current value when this Upsell is still inside its
-      // current (not-yet-renewed) cycle — exactly what the RPC itself decided server-side.
-      if (appliedToClient && delta !== 0) {
-        setClients((prev) =>
-          prev.map((c) =>
-            c.id === event.client_id
-              ? { ...c, renewal_value: (c.renewal_value ?? 0) + delta, contract_value: (c.contract_value ?? 0) + delta }
-              : c
-          )
-        );
-      }
-      // Update the edited event itself locally for an instant reflect; any OTHER Upsell rows
-      // the RPC shifted inside the same cycle window will arrive via the existing
-      // client_upsell_events realtime subscription rather than being recomputed here — that
-      // avoids duplicating the cycle-window boundary logic (and risking it drifting out of
-      // sync with the SQL) on the client.
-      setClientUpsellEvents((prev) =>
-        prev.map((e) =>
-          e.id === eventId
-            ? { ...e, new_renewal_value: patch.renewal_value, added_value: patch.renewal_value - (e.previous_renewal_value ?? 0) }
-            : e
-        )
-      );
-    }
+    // Update the edited event itself locally for an instant reflect; any OTHER Upsell rows the
+    // RPC shifted inside the same cycle window will arrive via the existing client_upsell_events
+    // realtime subscription rather than being recomputed here — that avoids duplicating the
+    // cycle-window boundary logic (and risking it drifting out of sync with the SQL) on the
+    // client. Nothing on `clients` is ever touched here any more.
+    setClientUpsellEvents((prev) =>
+      prev.map((e) =>
+        e.id === eventId
+          ? { ...e, new_renewal_value: patch.renewal_value, added_value: patch.renewal_value - (e.previous_renewal_value ?? 0) }
+          : e
+      )
+    );
     showNotification('Upsell updated.');
   };
 
-  // Owner's 2026-12-05 correction (round 2): Delete is now scoped to this Upsell's own cycle —
-  // no later Upsell within the SAME cycle, same as update_client_upsell_event's own scope — not
-  // to whether a renewal has happened since (20270236000000_upsell_delete_per_cycle_window.sql).
-  // The RPC itself only rolls back clients.services/renewal_value/contract_value when this
-  // Upsell's cycle is still the client's CURRENT one (applied_to_client) — if a renewal has
-  // already closed that cycle, the live record belongs to that renewal now, so only the
-  // historical row is removed and nothing on `clients` is touched.
+  // Owner's 2026-12-05 decision: Delete never touches the client's actual services or contract/
+  // renewal value either — same reasoning as Edit above (20270237000000_upsell_decoupled_from_client_record.sql).
+  // The one restriction left is chain integrity, nothing to do with clients or renewals: it's
+  // blocked only when a LATER Upsell within this same cycle exists (deleting this one out from
+  // under it would orphan that later entry's previous_renewal_value).
   const handleDeleteClientUpsellEvent = async (eventId: string) => {
     if (!supabaseActive) {
       showNotification('Deleting an Upsell requires a connected Supabase backend.', 'info');
       return;
     }
-    const event = clientUpsellEvents.find((e) => e.id === eventId);
-    const { data, error } = await supabase.rpc('delete_client_upsell_event', { p_event_id: eventId });
+    const { error } = await supabase.rpc('delete_client_upsell_event', { p_event_id: eventId });
     if (error) {
       console.error('delete_client_upsell_event error:', error);
       throw error;
     }
-    const result = data as { applied_to_client?: boolean } | null;
-    const appliedToClient = result?.applied_to_client ?? false;
-    if (event && appliedToClient) {
-      setClients((prev) =>
-        prev.map((c) =>
-          c.id === event.client_id
-            ? {
-                ...c,
-                renewal_value: event.previous_renewal_value,
-                contract_value: event.previous_renewal_value ?? c.contract_value,
-                services: c.services?.filter((s) => !(event.services_added || []).includes(s)),
-                other_services: c.other_services?.filter((s) => !(event.other_services_added || []).includes(s)),
-              }
-            : c
-        )
-      );
-    }
+    // Nothing on `clients` is ever touched by this any more — only the historical row goes.
     setClientUpsellEvents((prev) => prev.filter((e) => e.id !== eventId));
     showNotification('Upsell deleted.');
   };

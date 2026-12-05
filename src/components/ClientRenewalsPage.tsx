@@ -334,17 +334,14 @@ const businessMonthKeyFor = (iso: string): string => {
 };
 const cycleSequence = (client: ClientRecord) => (client.renewal_history_count ?? 0) + 1;
 
-// Owner's 2026-12-05 correction, round 2: her first fix request ("هل القيمة دي لسه قيمة العميل
-// الحالية؟") was itself still secretly coupled to renewals — a RENEWAL (not just a later Upsell)
-// also changes clients.renewal_value/contract_value, so gating Delete on "does this Upsell still
-// equal the client's live value" would silently re-lock Delete the moment a renewal happens,
-// exactly the coupling 20270235000000 already removed from Edit. The REAL and only reason Delete
-// ever needed restricting is unwind safety: deleting an Upsell means reconstructing the services
-// set as it was right before it, which is only well-defined if no LATER Upsell in the SAME cycle
-// built on top of it (20270236000000_upsell_delete_per_cycle_window.sql mirrors this exactly).
-// Whether a renewal has since closed that cycle is irrelevant to THIS check — if so, the RPC
-// still deletes the historical row, it just skips touching the client's now-unrelated live
-// state (its own applied_to_client-equivalent decision, made server-side).
+// Owner's 2026-12-05 decision (the decisive one): an Upsell is now a pure historical credit
+// entry — it never touches the client's actual services or contract/renewal value, on record,
+// edit OR delete (only Edit Client, done deliberately by the AM/Management, does that). So
+// Delete's only real restriction is chain integrity, nothing to do with clients or renewals at
+// all: deleting an Upsell that has a LATER Upsell chained off it within the SAME cycle would
+// orphan that later entry's previous_renewal_value — mirrors
+// 20270237000000_upsell_decoupled_from_client_record.sql exactly. Whether a renewal has since
+// closed that cycle makes no difference to this check any more.
 const isUpsellDeletable = (
   event: ClientUpsellEventRecord,
   clientRenewalEventsByClientId: Record<string, ClientRenewalEventRecord[]>,
@@ -3870,6 +3867,13 @@ const UpsellPopover: React.FC<{
 
   return (
     <AnchoredPopover anchor={anchor} width={340} title={`Upsell — ${client.name}`} onClose={onClose}>
+        {/* Owner's 2026-12-05 decision: recording an Upsell here NEVER changes the client's actual
+            services or contract/renewal value — it only logs a financial-credit entry for Team
+            Performance. The AM or Management must separately apply it via Edit Client. */}
+        <p className="text-[11px] text-amber-400/90 bg-amber-950/20 border border-amber-900/40 rounded-lg px-2.5 py-1.5">
+          This only logs the Upsell for Team Performance credit — it does not change the client's
+          actual services or contract value. Update those separately via Edit Client.
+        </p>
         <label className="block text-xs text-stone-400">
           Add Service
           <select
@@ -3941,7 +3945,7 @@ const UpsellPopover: React.FC<{
         </div>
 
         <label className="block text-xs text-stone-400">
-          New Renewal Value (optional — updates what this renewal is worth)
+          New Value (for Team Performance credit only — does not update the client's contract)
           <input
             type="number"
             value={newRenewalValue}
