@@ -5083,6 +5083,7 @@ export default function App() {
     am_team_lead_id?: string;
     am_agent_id?: string;
     sales_brief?: string;
+    payment_channel?: RenewalPaymentChannel;
   }, contractFile: File | null, amRenewalEvent?: boolean) => {
     if (!canRegisterClients) throw new Error('You do not have permission to register clients.');
     const isAmRegistration = isAmRole(currentUser.role);
@@ -5127,6 +5128,11 @@ export default function App() {
       // can't tell "AM added this themselves" apart from "management registered it and assigned
       // this AM".
       am_renewal_registered_by: amRenewalEvent ? currentUser.id : null,
+      // Owner's 2026-12-05 request: "جهة الدفع" (Paid To) for a New Client registration too —
+      // only ever set for an actual New Client event (ClientRegistrationModal only asks for it
+      // then); null for every ordinary Client Onboarding registration regardless of what's in
+      // clientData, since that flow's form never shows/collects this field at all.
+      am_renewal_registration_payment_channel: amRenewalEvent ? clientData.payment_channel ?? null : null,
     };
 
     let persistedClient: ClientRecord;
@@ -8405,6 +8411,9 @@ export default function App() {
       renewal_value: number;
       added_service: ServiceType | null;
       added_other_service: string | null;
+      // Owner's 2026-12-05 request: "جهة الدفع" (Paid To) for an Upsell too, same as a renewal
+      // payment already has — see 20270240000000_upsell_new_client_payment_channel.sql.
+      payment_channel: RenewalPaymentChannel | null;
     }
   ) => {
     if (!supabaseActive) {
@@ -8418,6 +8427,7 @@ export default function App() {
       p_added_service: patch.added_service,
       p_added_other_service: patch.added_other_service,
       p_new_renewal_value: patch.renewal_value,
+      p_payment_channel: patch.payment_channel,
     });
     if (error) {
       console.error('record_client_upsell error:', error);
@@ -8439,6 +8449,7 @@ export default function App() {
         added_value: result.added_value ?? 0,
         recorded_by: authenticatedUser?.id || '',
         created_at: new Date().toISOString(),
+        payment_channel: patch.payment_channel,
       };
       setClientUpsellEvents((prev) => [...prev, newEvent]);
     }
@@ -8465,6 +8476,7 @@ export default function App() {
       renewal_value: number;
       added_service: ServiceType | null;
       added_other_service: string | null;
+      payment_channel: RenewalPaymentChannel | null;
     }
   ) => {
     if (!supabaseActive) {
@@ -8478,6 +8490,7 @@ export default function App() {
       p_added_service: patch.added_service,
       p_added_other_service: patch.added_other_service,
       p_new_renewal_value: patch.renewal_value,
+      p_payment_channel: patch.payment_channel,
     });
     if (error) {
       console.error('update_client_upsell_event error:', error);
@@ -8488,7 +8501,12 @@ export default function App() {
     setClientUpsellEvents((prev) =>
       prev.map((e) =>
         e.id === eventId
-          ? { ...e, new_renewal_value: patch.renewal_value, added_value: patch.renewal_value - (e.previous_renewal_value ?? 0) }
+          ? {
+              ...e,
+              new_renewal_value: patch.renewal_value,
+              added_value: patch.renewal_value - (e.previous_renewal_value ?? 0),
+              payment_channel: patch.payment_channel ?? e.payment_channel,
+            }
           : e
       )
     );
