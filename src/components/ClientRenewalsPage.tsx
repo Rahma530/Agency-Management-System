@@ -334,6 +334,14 @@ const businessMonthKeyFor = (iso: string): string => {
 };
 const cycleSequence = (client: ClientRecord) => (client.renewal_history_count ?? 0) + 1;
 
+// Owner's 2026-12-05 final word: Delete is open on every Upsell, unconditionally — no "later
+// Upsell in the same cycle" restriction any more either. That restriction only ever protected an
+// automatic chain-consistency guarantee (a later Upsell's previous_renewal_value staying anchored
+// to a real earlier record), and the owner has since ruled out maintaining any such chain
+// automatically at all (20270238000000: any correction a later Upsell needs is a separate,
+// deliberate, human-made edit on that record directly). With nothing automatic left to protect,
+// nothing is left restricting Delete — see 20270239000000_upsell_delete_no_restriction.sql.
+
 // First/last day of the current month, in the same yyyy-mm-dd shape as client.renewal_date — only
 // the STARTING values for the manual date-range pickers below, never recomputed after that; the
 // AM can move them to any period they're actually working.
@@ -939,6 +947,31 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         achievedByEmployee.set(e.recorded_by, (achievedByEmployee.get(e.recorded_by) || 0) + e.added_value);
       });
 
+    // Owner's 2026-12-05 request: a brand-new client's FULL value counts toward the registering
+    // AM's "Achieved" figure here too — renewal payments, Upsells and New Client registrations are
+    // all a financial result the same way, so all three get summed into the same total per AM.
+    // Unlike the Upsell case above (added_value — a delta on top of an existing base), a New
+    // Client has no earlier base to avoid double-counting against, so its own full contract/
+    // renewal value is what's credited, same date range (matched against the client's own
+    // created_at/registration date, same field amRenewalNewClientEvents already uses) and the
+    // same visibility scoping (against am_renewal_registered_by, the actual registering AM, not
+    // am_agent_id, which can differ when a client was later reassigned).
+    clients
+      .filter(
+        (c) =>
+          !!c.am_renewal_registered_by &&
+          (!dueDateFrom || (c.created_at || '').slice(0, 10) >= dueDateFrom) &&
+          (!dueDateTo || (c.created_at || '').slice(0, 10) <= dueDateTo) &&
+          (!visibleAgentIds || visibleAgentIds.has(c.am_renewal_registered_by))
+      )
+      .forEach((c) => {
+        const registeredBy = c.am_renewal_registered_by as string;
+        const value = Number(c.contract_value ?? c.renewal_value ?? 0);
+        if (!Number.isNaN(value) && value > 0) {
+          achievedByEmployee.set(registeredBy, (achievedByEmployee.get(registeredBy) || 0) + value);
+        }
+      });
+
     // When an Agent filter is set, show ONLY that agent — not that agent plus every other
     // employee who happens to have a target set for this month (the earlier bug: Farah kept
     // showing up alongside Malak because the target-holder list was merged in unconditionally,
@@ -975,7 +1008,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     // Team Leads listed first (owner's request — e.g. Shahd, as team lead, should appear at the
     // top with a "(TL)" tag), everyone else keeps their existing relative order after that.
     return rows.sort((a, b) => Number(b.isTeamLead) - Number(a.isTeamLead));
-  }, [clientRenewalPayments, clientUpsellEvents, renewalEmployeeTargets, users, targetRangeStartMonth, targetRangeEndMonth, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
+  }, [clientRenewalPayments, clientUpsellEvents, clients, renewalEmployeeTargets, users, targetRangeStartMonth, targetRangeEndMonth, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
 
   // Quick Target/Achieved summary shown on the Due and Achievements tabs (not just buried inside
   // the separate Team Performance tab) — owner's 2026-11-19 request, then 2026-12-02 request to
@@ -1765,10 +1798,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     ...event.services_added.map((s) => SERVICE_LABELS[s] || s),
                     ...event.other_services_added,
                   ].join(', ') || '—';
-                // Delete stays restricted to the client's CURRENT Upsell only (unwinding services
-                // on an older delete isn't safe to automate) — mirrors delete_client_upsell_event.
-                const isCurrent =
-                  !!client && (client.renewal_value ?? client.contract_value ?? null) === event.new_renewal_value;
                 const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
                 if (editingUpsellId === event.id) {
                   return (
@@ -1830,19 +1859,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         >
                           Edit
                         </button>
-                        {isCurrent ? (
-                          <button
-                            disabled={upsellBusyId === event.id}
-                            onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
-                            className="px-2 py-1 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
-                          >
-                            Delete
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-stone-500" title="Delete is only available for the client's single latest Upsell — removing an older one would also need to unwind which services every later Upsell carried forward.">
-                            —
-                          </span>
-                        )}
+                        <button
+                          disabled={upsellBusyId === event.id}
+                          onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
+                          className="px-2 py-1 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                        >
+                          Delete
+                        </button>
                       </div>
                       {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
                     </td>
@@ -1871,7 +1894,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             const addedLabel =
               [...event.services_added.map((s) => SERVICE_LABELS[s] || s), ...event.other_services_added].join(', ') ||
               '—';
-            const isCurrent = !!client && (client.renewal_value ?? client.contract_value ?? null) === event.new_renewal_value;
             const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
             const isEditing = editingUpsellId === event.id;
             return (
@@ -1940,19 +1962,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       >
                         Edit
                       </button>
-                      {isCurrent ? (
-                        <button
-                          disabled={upsellBusyId === event.id}
-                          onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
-                          className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
-                        >
-                          Delete
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-stone-500" title="Delete is only available for the client's single latest Upsell — removing an older one would also need to unwind which services every later Upsell carried forward.">
-                          Delete unavailable
-                        </span>
-                      )}
+                      <button
+                        disabled={upsellBusyId === event.id}
+                        onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                      >
+                        Delete
+                      </button>
                     </div>
                   )}
                   {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
@@ -3804,6 +3820,13 @@ const UpsellPopover: React.FC<{
 
   return (
     <AnchoredPopover anchor={anchor} width={340} title={`Upsell — ${client.name}`} onClose={onClose}>
+        {/* Owner's 2026-12-05 decision: recording an Upsell here NEVER changes the client's actual
+            services or contract/renewal value — it only logs a financial-credit entry for Team
+            Performance. The AM or Management must separately apply it via Edit Client. */}
+        <p className="text-[11px] text-amber-400/90 bg-amber-950/20 border border-amber-900/40 rounded-lg px-2.5 py-1.5">
+          This only logs the Upsell for Team Performance credit — it does not change the client's
+          actual services or contract value. Update those separately via Edit Client.
+        </p>
         <label className="block text-xs text-stone-400">
           Add Service
           <select
@@ -3875,7 +3898,7 @@ const UpsellPopover: React.FC<{
         </div>
 
         <label className="block text-xs text-stone-400">
-          New Renewal Value (optional — updates what this renewal is worth)
+          New Value (for Team Performance credit only — does not update the client's contract)
           <input
             type="number"
             value={newRenewalValue}
