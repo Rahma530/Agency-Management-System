@@ -4118,7 +4118,124 @@ export default function App() {
         }),
       ]);
 
-      // Batch 2a — tasks, isolated and run alone (not inside any Promise.all with sibling
+      // Batch 2 — contracts/renewals core tables.
+      //
+      // 2026-12-05 perf note: moved up from running dead last (after every Task Board batch
+      // below) to right after Batch 1. AM Renewal (ClientRenewalsPage.tsx) reads none of the
+      // Task Board state (tasks/task_assignees/task_platform_links/task comments/daily logs/
+      // chat) — confirmed by grepping its props — yet because loadData() awaits each batch
+      // strictly in sequence, this batch previously couldn't even START until the Task Board's
+      // batches (now Batch 4a/4b/5 below) had fully finished, including the isolated 'tasks'
+      // fetch and the task_assignees/task_platform_links pagination, each independently taking
+      // several seconds per page (task_visible_v2() runs once per row on all three, and all
+      // three are now large enough to paginate). Owner report (2026-12-05): AM Renewal still
+      // "very slow" even after the Dec 4 batch-size fix (ab67eb3) resplit this batch's own size —
+      // because the real wait wasn't this batch's size, it was its position. No change to what
+      // any fetch below does, its batch-mates, or its concurrency — only when it runs.
+      await Promise.all([
+        runTask('client contracts', async () => {
+          const { data: contractData, error: contractErr } = await supabase.from('client_contracts').select('*');
+          if (!contractErr && contractData) {
+            setClientContracts(contractData as ClientContractRecord[]);
+          }
+        }),
+        // client_renewal_payments + renewal_employee_targets (Client Renewals page, 2026-11-18).
+        // RLS already scopes both to what the caller can see, same convention as client_contracts.
+        runTask('client renewal payments', async () => {
+          const { data: renewalPaymentData, error: renewalPaymentErr } = await supabase
+            .from('client_renewal_payments')
+            .select('*');
+          if (!renewalPaymentErr && renewalPaymentData) {
+            setClientRenewalPayments(renewalPaymentData as ClientRenewalPaymentRecord[]);
+          }
+        }),
+        // client_upsell_events (2026-12-03) — same RLS-scoped convention as client_renewal_payments.
+        runTask('client upsell events', async () => {
+          const { data: upsellEventData, error: upsellEventErr } = await supabase
+            .from('client_upsell_events')
+            .select('*');
+          if (!upsellEventErr && upsellEventData) {
+            setClientUpsellEvents(upsellEventData as ClientUpsellEventRecord[]);
+          }
+        }),
+        runTask('renewal employee targets', async () => {
+          const { data: renewalTargetData, error: renewalTargetErr } = await supabase
+            .from('renewal_employee_targets')
+            .select('*');
+          if (!renewalTargetErr && renewalTargetData) {
+            setRenewalEmployeeTargets(renewalTargetData as RenewalEmployeeTargetRecord[]);
+          }
+        }),
+        // upsell_service_options (2026-12-03) — tiny catalog, RLS-scoped the same way as the
+        // rest of this feature (upsell_service_options_select_rls).
+        runTask('upsell service options', async () => {
+          const { data: upsellOptionData, error: upsellOptionErr } = await supabase
+            .from('upsell_service_options')
+            .select('*');
+          if (!upsellOptionErr && upsellOptionData) {
+            setUpsellServiceOptions(upsellOptionData as UpsellServiceOption[]);
+          }
+        }),
+      ]);
+
+      // Batch 3 — remaining renewal/attachment/connection tables (split out of Batch 2, see its
+      // comment above; moved up alongside it on 2026-12-05 for the same reason).
+      await Promise.all([
+        // service_team_sizes (2026-12-03) — RLS-scoped the same way as the Team Size column
+        // itself (service_team_sizes_select_rls).
+        runTask('service team sizes', async () => {
+          const { data: teamSizeData, error: teamSizeErr } = await supabase
+            .from('service_team_sizes')
+            .select('*');
+          if (!teamSizeErr && teamSizeData) {
+            setServiceTeamSizes(teamSizeData as ServiceTeamSizeRecord[]);
+          }
+        }),
+        // renewal_overall_targets (owner's 2026-12-02 request): the single team-wide target shown
+        // next to "Achieved" on the Due/Achievements header bar, separate from the per-employee
+        // breakdown above.
+        runTask('renewal overall targets', async () => {
+          const { data: renewalOverallTargetData, error: renewalOverallTargetErr } = await supabase
+            .from('renewal_overall_targets')
+            .select('*');
+          if (!renewalOverallTargetErr && renewalOverallTargetData) {
+            setRenewalOverallTargets(renewalOverallTargetData as RenewalOverallTargetRecord[]);
+          }
+        }),
+        // brief_attachments — RLS already scopes this to whatever briefs the caller can see
+        // (brief_attachments_select_rls mirrors briefs_select_rls exactly), so a plain select('*')
+        // never over-fetches beyond what briefs itself already returned above.
+        runTask('brief attachments', async () => {
+          const { data: briefAttachmentData, error: briefAttachmentErr } = await supabase
+            .from('brief_attachments')
+            .select('*');
+          if (!briefAttachmentErr && briefAttachmentData) {
+            setBriefAttachments(briefAttachmentData as BriefAttachmentRecord[]);
+          }
+        }),
+        // daily_log_attachments — paginated (fetchAllRows), same proportional-growth reasoning as
+        // daily_logs itself (grows with headcount * days logged).
+        runTask('daily log attachments', async () => {
+          const { data: dailyLogAttachmentData, error: dailyLogAttachmentErr } = await fetchAllRows<DailyLogAttachmentRecord>(
+            supabase,
+            'daily_log_attachments'
+          );
+          if (!dailyLogAttachmentErr && dailyLogAttachmentData) {
+            setDailyLogAttachments(dailyLogAttachmentData);
+          }
+        }),
+        // platform_connections (Module 6 scaffolding: manual integration status tracker)
+        runTask('platform connections', async () => {
+          const { data: platformConnectionData, error: platformConnectionErr } = await supabase
+            .from('platform_connections')
+            .select('*');
+          if (!platformConnectionErr && platformConnectionData) {
+            setPlatformConnections(platformConnectionData as PlatformConnectionRecord[]);
+          }
+        }),
+      ]);
+
+      // Batch 4a — tasks, isolated and run alone (not inside any Promise.all with sibling
       // queries). This query is an OR-filtered, per-row-RLS-evaluated query
       // (task_visible_v2/task_visible_level run once per row) that was already the historically
       // expensive query in this codebase (see the Nov 26 incident), so it sits right at the edge
@@ -4150,7 +4267,7 @@ export default function App() {
         loadedTaskThreadIdsRef.current = new Set(activeTaskIds);
       });
 
-      // Batch 2b — tasks' independent sibling tables (no shared compute pressure concern; small,
+      // Batch 4b — tasks' independent sibling tables (no shared compute pressure concern; small,
       // cheap lookups), run together after tasks has already completed on its own.
       await Promise.all([
         // Multi-assignee membership is independent from tasks.assigned_to. The latter remains a
@@ -4190,7 +4307,7 @@ export default function App() {
         }),
       ]);
 
-      // Batch 3 — task comments/attachments (depend on batch 2's activeTaskIds) + more
+      // Batch 5 — task comments/attachments (depend on batch 4a's activeTaskIds) + more
       // independent tables.
       await Promise.all([
         runTask('task comments/attachments', async () => {
@@ -4286,7 +4403,7 @@ export default function App() {
         runTask('assignments', refreshAssignments),
       ]);
 
-      // Batch 4 — Reporting Engine feeds + portal/meeting tables.
+      // Batch 6 — Reporting Engine feeds + portal/meeting tables.
       await Promise.all([
         runTask('social insights', async () => {
           const { data: socialInsightData, error: socialInsightErr } = await supabase
@@ -4330,118 +4447,6 @@ export default function App() {
           const { data: meetingData, error: meetingErr } = await supabase.from('meetings').select('*');
           if (!meetingErr && meetingData) {
             setMeetings(meetingData as MeetingRecord[]);
-          }
-        }),
-      ]);
-
-      // Batch 5 — contracts/renewals core tables.
-      //
-      // 2026-12-04 perf note: this batch used to carry 10 queries (everything now split across
-      // Batch 5 and Batch 6 below), silently grown past the "up to 6 fetches each" cap this
-      // function's own top comment documents, one small addition at a time as the upsell/team-size
-      // features landed on 2026-12-02/03 without anyone re-splitting it. Ten queries racing in one
-      // Promise.all (one of them, daily_log_attachments, itself paginating into further round
-      // trips via fetchAllRows) is exactly the kind of connection-count spike that cap exists to
-      // avoid — re-split back under the cap here, no change to what any of these fetches do.
-      await Promise.all([
-        runTask('client contracts', async () => {
-          const { data: contractData, error: contractErr } = await supabase.from('client_contracts').select('*');
-          if (!contractErr && contractData) {
-            setClientContracts(contractData as ClientContractRecord[]);
-          }
-        }),
-        // client_renewal_payments + renewal_employee_targets (Client Renewals page, 2026-11-18).
-        // RLS already scopes both to what the caller can see, same convention as client_contracts.
-        runTask('client renewal payments', async () => {
-          const { data: renewalPaymentData, error: renewalPaymentErr } = await supabase
-            .from('client_renewal_payments')
-            .select('*');
-          if (!renewalPaymentErr && renewalPaymentData) {
-            setClientRenewalPayments(renewalPaymentData as ClientRenewalPaymentRecord[]);
-          }
-        }),
-        // client_upsell_events (2026-12-03) — same RLS-scoped convention as client_renewal_payments.
-        runTask('client upsell events', async () => {
-          const { data: upsellEventData, error: upsellEventErr } = await supabase
-            .from('client_upsell_events')
-            .select('*');
-          if (!upsellEventErr && upsellEventData) {
-            setClientUpsellEvents(upsellEventData as ClientUpsellEventRecord[]);
-          }
-        }),
-        runTask('renewal employee targets', async () => {
-          const { data: renewalTargetData, error: renewalTargetErr } = await supabase
-            .from('renewal_employee_targets')
-            .select('*');
-          if (!renewalTargetErr && renewalTargetData) {
-            setRenewalEmployeeTargets(renewalTargetData as RenewalEmployeeTargetRecord[]);
-          }
-        }),
-        // upsell_service_options (2026-12-03) — tiny catalog, RLS-scoped the same way as the
-        // rest of this feature (upsell_service_options_select_rls).
-        runTask('upsell service options', async () => {
-          const { data: upsellOptionData, error: upsellOptionErr } = await supabase
-            .from('upsell_service_options')
-            .select('*');
-          if (!upsellOptionErr && upsellOptionData) {
-            setUpsellServiceOptions(upsellOptionData as UpsellServiceOption[]);
-          }
-        }),
-      ]);
-
-      // Batch 6 — remaining renewal/attachment/connection tables (split out of Batch 5, see its
-      // comment above).
-      await Promise.all([
-        // service_team_sizes (2026-12-03) — RLS-scoped the same way as the Team Size column
-        // itself (service_team_sizes_select_rls).
-        runTask('service team sizes', async () => {
-          const { data: teamSizeData, error: teamSizeErr } = await supabase
-            .from('service_team_sizes')
-            .select('*');
-          if (!teamSizeErr && teamSizeData) {
-            setServiceTeamSizes(teamSizeData as ServiceTeamSizeRecord[]);
-          }
-        }),
-        // renewal_overall_targets (owner's 2026-12-02 request): the single team-wide target shown
-        // next to "Achieved" on the Due/Achievements header bar, separate from the per-employee
-        // breakdown above.
-        runTask('renewal overall targets', async () => {
-          const { data: renewalOverallTargetData, error: renewalOverallTargetErr } = await supabase
-            .from('renewal_overall_targets')
-            .select('*');
-          if (!renewalOverallTargetErr && renewalOverallTargetData) {
-            setRenewalOverallTargets(renewalOverallTargetData as RenewalOverallTargetRecord[]);
-          }
-        }),
-        // brief_attachments — RLS already scopes this to whatever briefs the caller can see
-        // (brief_attachments_select_rls mirrors briefs_select_rls exactly), so a plain select('*')
-        // never over-fetches beyond what briefs itself already returned above.
-        runTask('brief attachments', async () => {
-          const { data: briefAttachmentData, error: briefAttachmentErr } = await supabase
-            .from('brief_attachments')
-            .select('*');
-          if (!briefAttachmentErr && briefAttachmentData) {
-            setBriefAttachments(briefAttachmentData as BriefAttachmentRecord[]);
-          }
-        }),
-        // daily_log_attachments — paginated (fetchAllRows), same proportional-growth reasoning as
-        // daily_logs itself (grows with headcount * days logged).
-        runTask('daily log attachments', async () => {
-          const { data: dailyLogAttachmentData, error: dailyLogAttachmentErr } = await fetchAllRows<DailyLogAttachmentRecord>(
-            supabase,
-            'daily_log_attachments'
-          );
-          if (!dailyLogAttachmentErr && dailyLogAttachmentData) {
-            setDailyLogAttachments(dailyLogAttachmentData);
-          }
-        }),
-        // platform_connections (Module 6 scaffolding: manual integration status tracker)
-        runTask('platform connections', async () => {
-          const { data: platformConnectionData, error: platformConnectionErr } = await supabase
-            .from('platform_connections')
-            .select('*');
-          if (!platformConnectionErr && platformConnectionData) {
-            setPlatformConnections(platformConnectionData as PlatformConnectionRecord[]);
           }
         }),
       ]);
