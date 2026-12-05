@@ -607,6 +607,28 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     return payments[0]?.payment_channel ?? null;
   };
 
+  // Owner's 2026-12-05 request: every tab should show who actually performed the event — Upsell
+  // and New Client already show this (recorded_by / am_renewal_registered_by); the shared
+  // Due/Achievements table had no equivalent column at all. Prefer the latest PAYMENT's
+  // recorded_by (same ledger the Paid/Remaining columns already read from this table), falling
+  // back to the latest EVENT's recorded_by for a pre-ledger renewal that has no payment row yet.
+  const latestRecordedByUserId = (client: ClientRecord): string | null => {
+    const latestPayment = (paymentsByClientId.get(client.id) || [])
+      .slice()
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    if (latestPayment) return latestPayment.recorded_by;
+    const latestEvent = (clientRenewalEventsByClientId[client.id] || [])
+      .slice()
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    return latestEvent?.recorded_by ?? null;
+  };
+
+  const recordedByLabel = (client: ClientRecord): string => {
+    const id = latestRecordedByUserId(client);
+    if (!id) return '—';
+    return users.find((u) => u.id === id)?.name || id;
+  };
+
   // Most clients have no client_renewal_payments row yet (renewal_value/duration only get set
   // once a payment is logged through this page), so fall back to the client's existing contract
   // fields — the real figures already on record for them — instead of showing a blank dash for
@@ -1204,6 +1226,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <th className="p-3.5">Paid</th>
                 <th className="p-3.5">Remaining</th>
                 <th className="p-3.5">Team Size</th>
+                <th className="p-3.5">Recorded By</th>
                 <th className="p-3.5">Actions</th>
               </tr>
             </thead>
@@ -1280,13 +1303,14 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         <UsersIcon className="w-3 h-3" /> {getRenewalTeamSizeSafe(client, serviceTeamSizeMap)}
                       </span>
                     </td>
+                    <td className="p-3.5 text-stone-300 text-xs">{recordedByLabel(client)}</td>
                     <td className="p-3.5">{renderRowActions(client)}</td>
                   </tr>
                 );
               })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="p-6 text-center text-stone-500 text-xs">
+                  <td colSpan={11} className="p-6 text-center text-stone-500 text-xs">
                     No clients in this view.
                   </td>
                 </tr>
@@ -1385,6 +1409,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <div className={`font-mono ${hasRemaining ? 'text-amber-400 font-bold' : 'text-stone-400'}`}>
                       {remaining != null ? remaining.toLocaleString() : '—'}
                     </div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Recorded By</div>
+                    <div className="text-stone-300">{recordedByLabel(client)}</div>
                   </div>
                 </div>
 
