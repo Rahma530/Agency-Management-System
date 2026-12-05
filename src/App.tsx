@@ -8519,18 +8519,27 @@ export default function App() {
     showNotification('Upsell updated.');
   };
 
+  // Owner's 2026-12-05 correction (round 2): Delete is now scoped to this Upsell's own cycle —
+  // no later Upsell within the SAME cycle, same as update_client_upsell_event's own scope — not
+  // to whether a renewal has happened since (20270236000000_upsell_delete_per_cycle_window.sql).
+  // The RPC itself only rolls back clients.services/renewal_value/contract_value when this
+  // Upsell's cycle is still the client's CURRENT one (applied_to_client) — if a renewal has
+  // already closed that cycle, the live record belongs to that renewal now, so only the
+  // historical row is removed and nothing on `clients` is touched.
   const handleDeleteClientUpsellEvent = async (eventId: string) => {
     if (!supabaseActive) {
       showNotification('Deleting an Upsell requires a connected Supabase backend.', 'info');
       return;
     }
     const event = clientUpsellEvents.find((e) => e.id === eventId);
-    const { error } = await supabase.rpc('delete_client_upsell_event', { p_event_id: eventId });
+    const { data, error } = await supabase.rpc('delete_client_upsell_event', { p_event_id: eventId });
     if (error) {
       console.error('delete_client_upsell_event error:', error);
       throw error;
     }
-    if (event) {
+    const result = data as { applied_to_client?: boolean } | null;
+    const appliedToClient = result?.applied_to_client ?? false;
+    if (event && appliedToClient) {
       setClients((prev) =>
         prev.map((c) =>
           c.id === event.client_id

@@ -334,23 +334,33 @@ const businessMonthKeyFor = (iso: string): string => {
 };
 const cycleSequence = (client: ClientRecord) => (client.renewal_history_count ?? 0) + 1;
 
-// Owner's 2026-12-05 report: Delete wasn't showing on the Upsell tab even for the client's
-// single latest Upsell, where it should. The original check compared client.renewal_value (or
-// contract_value) to the event's new_renewal_value with strict `===` — fragile against the two
-// columns holding numerically-equal but differently-typed/rounded values (e.g. one coming back
-// as "15000" and the other as 15000, or a tiny floating-point drift from an earlier edit's delta
-// arithmetic). This compares both as numbers with a small tolerance instead, and accepts a match
-// against EITHER renewal_value or contract_value (not just whichever one the `??` happened to
-// pick first) — either one being the client's live current value is enough.
-const amountsMatch = (a: number | string | null | undefined, b: number | string | null | undefined): boolean => {
-  if (a == null || b == null) return false;
-  const numA = typeof a === 'number' ? a : Number(a);
-  const numB = typeof b === 'number' ? b : Number(b);
-  if (Number.isNaN(numA) || Number.isNaN(numB)) return false;
-  return Math.abs(numA - numB) < 0.01;
+// Owner's 2026-12-05 correction, round 2: her first fix request ("هل القيمة دي لسه قيمة العميل
+// الحالية؟") was itself still secretly coupled to renewals — a RENEWAL (not just a later Upsell)
+// also changes clients.renewal_value/contract_value, so gating Delete on "does this Upsell still
+// equal the client's live value" would silently re-lock Delete the moment a renewal happens,
+// exactly the coupling 20270235000000 already removed from Edit. The REAL and only reason Delete
+// ever needed restricting is unwind safety: deleting an Upsell means reconstructing the services
+// set as it was right before it, which is only well-defined if no LATER Upsell in the SAME cycle
+// built on top of it (20270236000000_upsell_delete_per_cycle_window.sql mirrors this exactly).
+// Whether a renewal has since closed that cycle is irrelevant to THIS check — if so, the RPC
+// still deletes the historical row, it just skips touching the client's now-unrelated live
+// state (its own applied_to_client-equivalent decision, made server-side).
+const isUpsellDeletable = (
+  event: ClientUpsellEventRecord,
+  clientRenewalEventsByClientId: Record<string, ClientRenewalEventRecord[]>,
+  paymentsByClientId: Map<string, ClientRenewalPaymentRecord[]>,
+  upsellEventsByClientId: Map<string, ClientUpsellEventRecord[]>
+): boolean => {
+  const boundaryTimestamps = [
+    ...(clientRenewalEventsByClientId[event.client_id] || []).map((e) => e.created_at),
+    ...(paymentsByClientId.get(event.client_id) || []).map((p) => p.created_at),
+  ].filter((t) => t > event.created_at);
+  const nextRenewalAt = boundaryTimestamps.length > 0 ? boundaryTimestamps.sort()[0] : null;
+  const hasLaterUpsellInSameCycle = (upsellEventsByClientId.get(event.client_id) || []).some(
+    (u) => u.created_at > event.created_at && (nextRenewalAt === null || u.created_at < nextRenewalAt)
+  );
+  return !hasLaterUpsellInSameCycle;
 };
-const isClientsCurrentUpsellValue = (client: ClientRecord | undefined, event: ClientUpsellEventRecord): boolean =>
-  !!client && (amountsMatch(client.renewal_value, event.new_renewal_value) || amountsMatch(client.contract_value, event.new_renewal_value));
 
 // First/last day of the current month, in the same yyyy-mm-dd shape as client.renewal_date — only
 // the STARTING values for the manual date-range pickers below, never recomputed after that; the
@@ -607,6 +617,19 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     }
     return map;
   }, [clientContracts]);
+
+  // Same O(1)-per-row indexing as paymentsByClientId/contractsByClientId above — used by the
+  // Upsell tab's own Delete-visibility check (isUpsellDeletable below) to find, per client, any
+  // Upsell that happened AFTER a given one without rescanning the whole company-wide array.
+  const upsellEventsByClientId = useMemo(() => {
+    const map = new Map<string, ClientUpsellEventRecord[]>();
+    for (const e of clientUpsellEvents) {
+      const list = map.get(e.client_id);
+      if (list) list.push(e);
+      else map.set(e.client_id, [e]);
+    }
+    return map;
+  }, [clientUpsellEvents]);
 
   // Bug found 2026-12-03 (owner report: a renewal an AM confirmed and got paid for never showed
   // in Achievements, even though its amount correctly counted toward Team Performance). Root
@@ -1808,9 +1831,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     ...event.services_added.map((s) => SERVICE_LABELS[s] || s),
                     ...event.other_services_added,
                   ].join(', ') || '—';
-                // Delete stays restricted to the client's CURRENT Upsell only (unwinding services
-                // on an older delete isn't safe to automate) — mirrors delete_client_upsell_event.
-                const isCurrent = isClientsCurrentUpsellValue(client, event);
+                // Delete stays restricted to this Upsell's own cycle (no LATER Upsell within the
+                // same cycle — unwinding services on an older one isn't safe to automate), NOT to
+                // whether a renewal has happened since — mirrors delete_client_upsell_event.
+                const isCurrent = isUpsellDeletable(event, clientRenewalEventsByClientId, paymentsByClientId, upsellEventsByClientId);
                 const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
                 if (editingUpsellId === event.id) {
                   return (
@@ -1881,7 +1905,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                             Delete
                           </button>
                         ) : (
-                          <span className="text-[11px] text-stone-500" title="Delete is only available for the client's single latest Upsell — removing an older one would also need to unwind which services every later Upsell carried forward.">
+                          <span className="text-[11px] text-stone-500" title="Delete is only available for the latest Upsell within its own cycle — removing one that has a later Upsell after it (even in an already-renewed cycle) would also need to unwind which services that later one carried forward.">
                             —
                           </span>
                         )}
@@ -1913,7 +1937,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             const addedLabel =
               [...event.services_added.map((s) => SERVICE_LABELS[s] || s), ...event.other_services_added].join(', ') ||
               '—';
-            const isCurrent = isClientsCurrentUpsellValue(client, event);
+            const isCurrent = isUpsellDeletable(event, clientRenewalEventsByClientId, paymentsByClientId, upsellEventsByClientId);
             const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
             const isEditing = editingUpsellId === event.id;
             return (
@@ -1991,7 +2015,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                           Delete
                         </button>
                       ) : (
-                        <span className="text-[11px] text-stone-500" title="Delete is only available for the client's single latest Upsell — removing an older one would also need to unwind which services every later Upsell carried forward.">
+                        <span className="text-[11px] text-stone-500" title="Delete is only available for the latest Upsell within its own cycle — removing one that has a later Upsell after it (even in an already-renewed cycle) would also need to unwind which services that later one carried forward.">
                           Delete unavailable
                         </span>
                       )}
