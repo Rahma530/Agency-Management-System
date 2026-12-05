@@ -8450,13 +8450,17 @@ export default function App() {
   // ownership check — see 20270232000000_upsell_edit_delete_and_new_client_undo.sql for why).
   // The RPC itself rejects the edit/delete if a later renewal or Upsell has already moved the
   // client's value on, so this can surface as a thrown error the caller should show the user.
-  // Owner's 2026-12-05 follow-up: Edit now works on any Upsell in the client's current
-  // (not-yet-renewed) cycle, not just the single latest one — see
-  // 20270234000000_upsell_edit_any_in_cycle.sql. It never changes which service was added
-  // (services/other_services are no longer touched by this RPC at all); it only shifts the
-  // edited event's value and every LATER Upsell for this client by the same delta, plus the
-  // client's own current renewal_value/contract_value. The patch's services/added_service fields
-  // are still sent (kept for the RPC's existing signature) but are now ignored server-side.
+  // Owner's 2026-12-05 correction: an Upsell and a renewal are unrelated business events —
+  // they only happen to share the same clients.renewal_value/contract_value column as an
+  // implementation detail. So Edit is now available on EVERY Upsell, always (never "Locked").
+  // What's conditional is only whether this edit also touches the client's live current value:
+  // the RPC (20270235000000_upsell_edit_per_cycle_window.sql) scopes its recompute to this
+  // Upsell's own "cycle window" (bounded by the next renewal after it, if any) and returns
+  // applied_to_client = true only when this Upsell is still part of the client's current,
+  // not-yet-renewed cycle. If a later renewal has already happened, the edit still saves (the
+  // historical record is corrected) but the client's live value is left untouched, since it no
+  // longer derives from this chain. The patch's services/added_service fields are still sent
+  // (kept for the RPC's existing signature) but are ignored server-side.
   const handleUpdateClientUpsellEvent = async (
     eventId: string,
     patch: {
@@ -8483,33 +8487,33 @@ export default function App() {
       console.error('update_client_upsell_event error:', error);
       throw error;
     }
-    const result = data as { delta?: number } | null;
+    const result = data as { delta?: number; applied_to_client?: boolean } | null;
     const delta = result?.delta ?? 0;
+    const appliedToClient = result?.applied_to_client ?? false;
     const event = clientUpsellEvents.find((e) => e.id === eventId);
     if (event) {
-      setClients((prev) =>
-        prev.map((c) =>
-          c.id === event.client_id
-            ? { ...c, renewal_value: (c.renewal_value ?? 0) + delta, contract_value: (c.contract_value ?? 0) + delta }
-            : c
-        )
-      );
+      // Only touch the client's live current value when this Upsell is still inside its
+      // current (not-yet-renewed) cycle — exactly what the RPC itself decided server-side.
+      if (appliedToClient && delta !== 0) {
+        setClients((prev) =>
+          prev.map((c) =>
+            c.id === event.client_id
+              ? { ...c, renewal_value: (c.renewal_value ?? 0) + delta, contract_value: (c.contract_value ?? 0) + delta }
+              : c
+          )
+        );
+      }
+      // Update the edited event itself locally for an instant reflect; any OTHER Upsell rows
+      // the RPC shifted inside the same cycle window will arrive via the existing
+      // client_upsell_events realtime subscription rather than being recomputed here — that
+      // avoids duplicating the cycle-window boundary logic (and risking it drifting out of
+      // sync with the SQL) on the client.
       setClientUpsellEvents((prev) =>
-        prev.map((e) => {
-          if (e.id === eventId) {
-            return { ...e, new_renewal_value: patch.renewal_value, added_value: patch.renewal_value - (e.previous_renewal_value ?? 0) };
-          }
-          // Every later Upsell for the same client shifts by the same delta — its own
-          // added_value (what IT contributed) stays exactly what it was.
-          if (e.client_id === event.client_id && e.created_at > event.created_at) {
-            return {
-              ...e,
-              previous_renewal_value: e.previous_renewal_value != null ? e.previous_renewal_value + delta : e.previous_renewal_value,
-              new_renewal_value: e.new_renewal_value + delta,
-            };
-          }
-          return e;
-        })
+        prev.map((e) =>
+          e.id === eventId
+            ? { ...e, new_renewal_value: patch.renewal_value, added_value: patch.renewal_value - (e.previous_renewal_value ?? 0) }
+            : e
+        )
       );
     }
     showNotification('Upsell updated.');
