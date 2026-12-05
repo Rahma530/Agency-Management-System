@@ -119,8 +119,8 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
   const [salesBrief, setSalesBrief] = useState(prefillFrom?.sales_brief || '');
   // Owner's 2026-12-05 request: only asked for a New Client event (isAmRenewalEvent) — the
   // ordinary Client Onboarding flow has never collected a payment at registration, so this field
-  // only exists/renders here, never for that flow.
-  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel | ''>('');
+  // only exists/renders here, never for that flow. Defaults to Mahdy, not Kesra (owner's request).
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('mahdy');
   const [contractFile, setContractFile] = useState<File | null>(null);
   const [contractFileError, setContractFileError] = useState('');
   const contractFileInputRef = useRef<HTMLInputElement>(null);
@@ -171,11 +171,6 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
       setErrorMsg('Please add a link for this client (website, social media profile, Drive folder — anything that identifies them).');
       return;
     }
-    if (isAmRenewalEvent && !paymentChannel) {
-      setErrorMsg('Please select the payment channel ("Paid To") for this New Client registration.');
-      return;
-    }
-
     setIsSubmitting(true);
     setErrorMsg('');
     try {
@@ -200,7 +195,7 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
           am_team_lead_id: soleActiveAmTeamLeadId,
           ...(isManagementForm ? { am_agent_id: amAgentId || undefined } : {}),
           sales_brief: salesBrief.trim() || undefined,
-          ...(isAmRenewalEvent && paymentChannel ? { payment_channel: paymentChannel } : {}),
+          ...(isAmRenewalEvent ? { payment_channel: paymentChannel } : {}),
         },
         contractFile,
         isAmRenewalEvent
@@ -228,7 +223,7 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
       setContractFile(null);
       setContractFileError('');
       setRenewalDateTouched(false);
-      setPaymentChannel('');
+      setPaymentChannel('mahdy');
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Error registering client');

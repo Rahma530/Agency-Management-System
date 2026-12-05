@@ -2619,6 +2619,11 @@ export default function App() {
     const { data, error } = await supabaseRaw.from('clients').select(NON_SENSITIVE_CLIENT_COLUMNS);
     if (error) {
       console.error('Failed to refresh clients from Supabase:', error);
+      // 2026-12-05: this used to fail silently (console.error + return), which is exactly
+      // how a missing/renamed column in NON_SENSITIVE_CLIENT_COLUMNS (e.g. a migration not
+      // yet run after a merge) manifests: every client-dependent screen quietly goes blank
+      // with no visible error anywhere. Surface it like the initial loadData() fetch does.
+      showNotification(`Failed to refresh clients from the server: ${error.message}`, 'info');
       return;
     }
 
@@ -5107,7 +5112,13 @@ export default function App() {
       other_services: clientData.other_services || [],
       phone_number: clientData.phone_number || null,
       website_or_social_link: clientData.website_or_social_link || null,
-      status: isManagementRegistration ? 'onboarding' : isAmRegistration ? 'active' : 'onboarding',
+      // Owner's 2026-12-05 request: a client registered via the AM Renewal page's own "New
+      // Client" event (amRenewalEvent true) must go through Client Onboarding like everyone
+      // else — not jump straight to 'active' and skip that queue entirely, which meant the AM
+      // had to separately re-add the same client by hand there too. An AM's OTHER, direct
+      // "active client" registration path (isAmRegistration true but amRenewalEvent false/undefined)
+      // is unaffected and still starts 'active', same as before.
+      status: isManagementRegistration ? 'onboarding' : isAmRegistration && !amRenewalEvent ? 'active' : 'onboarding',
       sales_owner_id: isAmRegistration || isManagementRegistration ? null : currentUser.id,
       am_agent_id: agentId,
       am_agent_assigned_at: agentId ? new Date().toISOString() : null,
