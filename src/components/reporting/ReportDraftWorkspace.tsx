@@ -1123,6 +1123,48 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
     return { sections: rewritten, placeholders };
   }
 
+  // Safety net added 2026-12-05 alongside the splitBySectionHeadings fix (pdfExport.ts): even with
+  // normal top-level section structure recovered, one section's own text can still exceed what the
+  // AI Router accepts per section (STRUCTURED_CLIENT_REPORT's MAX_STRUCTURED_REPORT_SECTION_BODY_CHARS
+  // in supabase/functions/ai-router/taskRegistry.ts — mirrored below since the client can't import
+  // an Edge Function module) — a single service's work logs in a very busy month, for instance.
+  // Rather than hard-failing the whole AI Summary click on "sections[i].body is required and too
+  // long.", chunk that one section into several numbered continuation sections at a clean line
+  // boundary, each under the limit. The STRUCTURE prompt already treats each given section as one
+  // bucket to restructure, so several same-heading chunks restructure the same as one long one
+  // would, just without tripping the cap.
+  const MAX_AI_SECTION_BODY_CHARS = 6000;
+  function chunkOversizedSections(
+    sections: { heading: string; body: string }[]
+  ): { heading: string; body: string }[] {
+    const out: { heading: string; body: string }[] = [];
+    sections.forEach((section) => {
+      if (section.body.length <= MAX_AI_SECTION_BODY_CHARS) {
+        out.push(section);
+        return;
+      }
+      const chunks: string[] = [];
+      let rest = section.body;
+      while (rest.length > MAX_AI_SECTION_BODY_CHARS) {
+        // Prefer the last blank line, then the last single newline, within budget — a hard cut at
+        // the limit only if neither exists (one unbroken line longer than the whole limit).
+        let cut = rest.lastIndexOf('\n\n', MAX_AI_SECTION_BODY_CHARS);
+        if (cut < MAX_AI_SECTION_BODY_CHARS * 0.5) cut = rest.lastIndexOf('\n', MAX_AI_SECTION_BODY_CHARS);
+        if (cut < MAX_AI_SECTION_BODY_CHARS * 0.5) cut = MAX_AI_SECTION_BODY_CHARS;
+        chunks.push(rest.slice(0, cut).trimEnd());
+        rest = rest.slice(cut).replace(/^\n+/, '');
+      }
+      if (rest.trim()) chunks.push(rest);
+      chunks.forEach((chunk, i) => {
+        out.push({
+          heading: chunks.length > 1 ? `${section.heading} (${i + 1}/${chunks.length})` : section.heading,
+          body: chunk,
+        });
+      });
+    });
+    return out;
+  }
+
   function restoreLinkPlaceholders<T>(value: T, placeholders: Map<string, string>): T {
     if (placeholders.size === 0) return value;
     if (typeof value === 'string') {
@@ -1167,7 +1209,8 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
         heading: p.heading === 'Final Report' ? reportTypeLabel : p.heading,
         body: p.body,
       }));
-      const { sections, placeholders } = replaceLinksWithPlaceholders(rawSections);
+      const { sections: linkSections, placeholders } = replaceLinksWithPlaceholders(rawSections);
+      const sections = chunkOversizedSections(linkSections);
       const outcome = await onGenerateStructuredReport({ client_name: subjectName, period_label: periodRange, sections });
       if (!outcome.ok) {
         setMessage(outcome.message);
