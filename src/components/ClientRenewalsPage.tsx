@@ -1232,19 +1232,10 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         </div>
       </div>
 
-      {/* Sub-tabs — segmented control. Achievements first, then Due, then Team Performance
-          (owner's 2026-11-19 ordering request). */}
+      {/* Sub-tabs — segmented control. Owner's 2026-12-05 ordering request: Achievements first,
+          then Due, then Renewal, then New Client/Upsell/Team Performance (unchanged). */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-stone-900/40 border border-stone-800/60">
-          <button
-            onClick={() => setActiveSubTab('achievements')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-              activeSubTab === 'achievements' ? 'bg-purple-600 text-white shadow-sm' : 'text-stone-400 hover:text-stone-200'
-            }`}
-            title="Confirmed renewal cycles only — same list the old Achievements tab showed"
-          >
-            Renewal ({achievedClients.length})
-          </button>
           <button
             onClick={() => setActiveSubTab('all_achievements')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
@@ -1261,6 +1252,15 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             }`}
           >
             Due ({dueClients.length})
+          </button>
+          <button
+            onClick={() => setActiveSubTab('achievements')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              activeSubTab === 'achievements' ? 'bg-purple-600 text-white shadow-sm' : 'text-stone-400 hover:text-stone-200'
+            }`}
+            title="Confirmed renewal cycles only — same list the old Achievements tab showed"
+          >
+            Renewal ({achievedClients.length})
           </button>
           <button
             onClick={() => setActiveSubTab('new_client')}
