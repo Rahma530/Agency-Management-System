@@ -334,30 +334,13 @@ const businessMonthKeyFor = (iso: string): string => {
 };
 const cycleSequence = (client: ClientRecord) => (client.renewal_history_count ?? 0) + 1;
 
-// Owner's 2026-12-05 decision (the decisive one): an Upsell is now a pure historical credit
-// entry — it never touches the client's actual services or contract/renewal value, on record,
-// edit OR delete (only Edit Client, done deliberately by the AM/Management, does that). So
-// Delete's only real restriction is chain integrity, nothing to do with clients or renewals at
-// all: deleting an Upsell that has a LATER Upsell chained off it within the SAME cycle would
-// orphan that later entry's previous_renewal_value — mirrors
-// 20270237000000_upsell_decoupled_from_client_record.sql exactly. Whether a renewal has since
-// closed that cycle makes no difference to this check any more.
-const isUpsellDeletable = (
-  event: ClientUpsellEventRecord,
-  clientRenewalEventsByClientId: Record<string, ClientRenewalEventRecord[]>,
-  paymentsByClientId: Map<string, ClientRenewalPaymentRecord[]>,
-  upsellEventsByClientId: Map<string, ClientUpsellEventRecord[]>
-): boolean => {
-  const boundaryTimestamps = [
-    ...(clientRenewalEventsByClientId[event.client_id] || []).map((e) => e.created_at),
-    ...(paymentsByClientId.get(event.client_id) || []).map((p) => p.created_at),
-  ].filter((t) => t > event.created_at);
-  const nextRenewalAt = boundaryTimestamps.length > 0 ? boundaryTimestamps.sort()[0] : null;
-  const hasLaterUpsellInSameCycle = (upsellEventsByClientId.get(event.client_id) || []).some(
-    (u) => u.created_at > event.created_at && (nextRenewalAt === null || u.created_at < nextRenewalAt)
-  );
-  return !hasLaterUpsellInSameCycle;
-};
+// Owner's 2026-12-05 final word: Delete is open on every Upsell, unconditionally — no "later
+// Upsell in the same cycle" restriction any more either. That restriction only ever protected an
+// automatic chain-consistency guarantee (a later Upsell's previous_renewal_value staying anchored
+// to a real earlier record), and the owner has since ruled out maintaining any such chain
+// automatically at all (20270238000000: any correction a later Upsell needs is a separate,
+// deliberate, human-made edit on that record directly). With nothing automatic left to protect,
+// nothing is left restricting Delete — see 20270239000000_upsell_delete_no_restriction.sql.
 
 // First/last day of the current month, in the same yyyy-mm-dd shape as client.renewal_date — only
 // the STARTING values for the manual date-range pickers below, never recomputed after that; the
@@ -614,19 +597,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     }
     return map;
   }, [clientContracts]);
-
-  // Same O(1)-per-row indexing as paymentsByClientId/contractsByClientId above — used by the
-  // Upsell tab's own Delete-visibility check (isUpsellDeletable below) to find, per client, any
-  // Upsell that happened AFTER a given one without rescanning the whole company-wide array.
-  const upsellEventsByClientId = useMemo(() => {
-    const map = new Map<string, ClientUpsellEventRecord[]>();
-    for (const e of clientUpsellEvents) {
-      const list = map.get(e.client_id);
-      if (list) list.push(e);
-      else map.set(e.client_id, [e]);
-    }
-    return map;
-  }, [clientUpsellEvents]);
 
   // Bug found 2026-12-03 (owner report: a renewal an AM confirmed and got paid for never showed
   // in Achievements, even though its amount correctly counted toward Team Performance). Root
@@ -1828,10 +1798,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     ...event.services_added.map((s) => SERVICE_LABELS[s] || s),
                     ...event.other_services_added,
                   ].join(', ') || '—';
-                // Delete stays restricted to this Upsell's own cycle (no LATER Upsell within the
-                // same cycle — unwinding services on an older one isn't safe to automate), NOT to
-                // whether a renewal has happened since — mirrors delete_client_upsell_event.
-                const isCurrent = isUpsellDeletable(event, clientRenewalEventsByClientId, paymentsByClientId, upsellEventsByClientId);
                 const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
                 if (editingUpsellId === event.id) {
                   return (
@@ -1893,19 +1859,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         >
                           Edit
                         </button>
-                        {isCurrent ? (
-                          <button
-                            disabled={upsellBusyId === event.id}
-                            onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
-                            className="px-2 py-1 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
-                          >
-                            Delete
-                          </button>
-                        ) : (
-                          <span className="text-[11px] text-stone-500" title="Delete is only available for the latest Upsell within its own cycle — removing one that has a later Upsell after it (even in an already-renewed cycle) would also need to unwind which services that later one carried forward.">
-                            —
-                          </span>
-                        )}
+                        <button
+                          disabled={upsellBusyId === event.id}
+                          onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
+                          className="px-2 py-1 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                        >
+                          Delete
+                        </button>
                       </div>
                       {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
                     </td>
@@ -1934,7 +1894,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             const addedLabel =
               [...event.services_added.map((s) => SERVICE_LABELS[s] || s), ...event.other_services_added].join(', ') ||
               '—';
-            const isCurrent = isUpsellDeletable(event, clientRenewalEventsByClientId, paymentsByClientId, upsellEventsByClientId);
             const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
             const isEditing = editingUpsellId === event.id;
             return (
@@ -2003,19 +1962,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       >
                         Edit
                       </button>
-                      {isCurrent ? (
-                        <button
-                          disabled={upsellBusyId === event.id}
-                          onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
-                          className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
-                        >
-                          Delete
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-stone-500" title="Delete is only available for the latest Upsell within its own cycle — removing one that has a later Upsell after it (even in an already-renewed cycle) would also need to unwind which services that later one carried forward.">
-                          Delete unavailable
-                        </span>
-                      )}
+                      <button
+                        disabled={upsellBusyId === event.id}
+                        onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                      >
+                        Delete
+                      </button>
                     </div>
                   )}
                   {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
