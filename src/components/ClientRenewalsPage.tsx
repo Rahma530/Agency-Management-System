@@ -114,6 +114,28 @@ function useSignedUrls(bucket: string, paths: (string | null | undefined)[]): [R
   return [urls, refresh];
 }
 
+// Owner's 2026-12-05 report (still broken after the signed-URL re-sign fix above): several of
+// this file's InlineFilePreview call sites — every one showing an ALREADY-UPLOADED screenshot or
+// contract from Storage (existingScreenshotUrls, previewUrls, screenshotUrls, perEntryContractUrls)
+// — pass no `mimeType` at all, because neither client_renewal_payments nor the local list entries
+// ever stored the file's mime type for these. The "Transfer Screenshot" file input's `accept`
+// attribute is `"image/*,application/pdf"`, so a screenshot CAN genuinely be a PDF (a bank's
+// payment-confirmation receipt, for instance) — and so can a contract. With no mimeType,
+// `looksLikeImage` used to default to `true`, so a PDF got rendered inside an `<img>` tag, which
+// fails to load NO MATTER how fresh the signed URL is — re-signing (Retry) fixes an expired token,
+// not a PDF being asked to render as an image. That's exactly why Retry "didn't fix it": it was
+// re-signing a URL that was never the problem. Fixed by guessing from the file extension in the
+// URL/path itself (still present ahead of the signed URL's `?token=...`) whenever mimeType is
+// unknown, instead of defaulting to "assume image".
+const NON_IMAGE_EXTENSIONS = ['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip', '.rar', '.txt', '.csv'];
+function looksLikeImageFile(mimeType: string | undefined, urlOrPath: string): boolean {
+  if (mimeType) return mimeType.startsWith('image/');
+  const clean = urlOrPath.split('?')[0].toLowerCase();
+  if (NON_IMAGE_EXTENSIONS.some((ext) => clean.endsWith(ext))) return false;
+  // Still unknown (no recognizable extension either) — keep the old, safe default.
+  return true;
+}
+
 // A real inline preview, not just a "click to open elsewhere" link (owner's 2026-12-02 request
 // for the transfer screenshot specifically: "تظهر كصورة مش ملف لازم يتفتح"). Renders as an <img>
 // whenever the signed URL is ready and the file is (or might be — mimeType unknown yet, e.g. a
@@ -139,7 +161,7 @@ const InlineFilePreview: React.FC<{
   const [loadFailed, setLoadFailed] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
-  const looksLikeImage = !mimeType || mimeType.startsWith('image/');
+  const looksLikeImage = looksLikeImageFile(mimeType, url);
   const handleRetry = async () => {
     if (onRetry) {
       setIsRetrying(true);
