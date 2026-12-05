@@ -54,7 +54,7 @@
 import { jsPDF } from 'jspdf';
 import { installJsPdfShaper } from 'bidi-shaper/jspdf';
 import { ClientComparisonRecord } from '../types/database';
-import { extractLinks } from './textLinks';
+import { extractLinks, URL_RE } from './textLinks';
 import { SERVICE_LABELS } from './clientServices';
 
 // Registers bidi-shaper's preProcessText hook once, globally, on jsPDF's shared API object — every
@@ -223,18 +223,44 @@ function escapeRegExp(value: string): string {
 // the shape composeManifestContent's own `sections.join('\n\n')` produces. A heading string that
 // shows up anywhere else (mid-line, or on its own line with no blank-line boundary before it) is
 // not treated as a boundary at all, so it stays ordinary content. Returns null — never a partial
-// or best-effort split — the moment `text` doesn't begin with one of these headings at position
-// 0, since a body that doesn't open with a recognized heading isn't this generated shape at all.
+// or best-effort split — the moment `text` doesn't begin with one of these headings at position 0
+// AND the gap before the first recognized heading isn't pure link/whitespace (see the 2026-12-05
+// exception right below) — a genuinely renamed or hand-merged first section still can't be guessed
+// at, and the whole document still falls back to one plain paragraph exactly as before.
+//
+// Fixed 2026-12-05 per the owner's report: "Insert image" (2026-12-04) can splice a signed image
+// URL in at the very top of the draft, before the first heading — previously ANY leading content
+// made the FIRST match's index nonzero and this returned null for the whole text, which in turn
+// made parseReportContentIntoParagraphs fall all the way back to one single "Final Report"
+// paragraph holding the ENTIRE draft. That fallback is harmless for PDF export (just a plainer
+// layout) but broke requestAiSummary's payload (ReportDraftWorkspace.tsx): a whole-report body
+// routinely exceeds MAX_STRUCTURED_REPORT_SECTION_BODY_CHARS (taskRegistry.ts), which the AI
+// Router then rejects outright with "sections[0].body is required and too long." Narrowly scoped
+// to the actual cause, not loosened in general: if what comes before the first recognized heading
+// is nothing but a URL (or several) and blank lines — i.e. it contains no other text at all — it's
+// folded into that first section's own body instead of defeating the split. Any OTHER kind of
+// leading content (a renamed heading line, stray prose) still returns null untouched, so a report
+// that's been restructured by hand still gets the full, deliberately conservative fallback.
 function splitBySectionHeadings(text: string, headings: ReadonlySet<string>): { heading: string; body: string }[] | null {
   if (!headings.size) return null;
   const pattern = [...headings].map(escapeRegExp).join('|');
   const re = new RegExp(`(?:^|\\n\\n)(${pattern})\\n`, 'g');
   const matches = [...text.matchAll(re)];
-  if (!matches.length || matches[0].index !== 0) return null;
+  if (!matches.length || matches[0].index !== 0) {
+    if (!matches.length) return null;
+    const gap = text.slice(0, matches[0].index);
+    const gapWithoutLinks = gap.replace(URL_RE, '').trim();
+    if (gapWithoutLinks !== '') return null;
+  }
+  const preamble = text.slice(0, matches[0].index).replace(/\n+$/, '');
   return matches.map((match, i) => {
     const bodyStart = match.index! + match[0].length;
     const bodyEnd = i + 1 < matches.length ? matches[i + 1].index! : text.length;
-    return { heading: match[1], body: text.slice(bodyStart, bodyEnd).replace(/\n\n$/, '') };
+    let body = text.slice(bodyStart, bodyEnd).replace(/\n\n$/, '');
+    if (i === 0 && preamble) {
+      body = `${preamble}\n\n${body}`;
+    }
+    return { heading: match[1], body };
   });
 }
 
