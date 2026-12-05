@@ -8450,6 +8450,13 @@ export default function App() {
   // ownership check — see 20270232000000_upsell_edit_delete_and_new_client_undo.sql for why).
   // The RPC itself rejects the edit/delete if a later renewal or Upsell has already moved the
   // client's value on, so this can surface as a thrown error the caller should show the user.
+  // Owner's 2026-12-05 follow-up: Edit now works on any Upsell in the client's current
+  // (not-yet-renewed) cycle, not just the single latest one — see
+  // 20270234000000_upsell_edit_any_in_cycle.sql. It never changes which service was added
+  // (services/other_services are no longer touched by this RPC at all); it only shifts the
+  // edited event's value and every LATER Upsell for this client by the same delta, plus the
+  // client's own current renewal_value/contract_value. The patch's services/added_service fields
+  // are still sent (kept for the RPC's existing signature) but are now ignored server-side.
   const handleUpdateClientUpsellEvent = async (
     eventId: string,
     patch: {
@@ -8476,28 +8483,33 @@ export default function App() {
       console.error('update_client_upsell_event error:', error);
       throw error;
     }
-    const result = data as { added_value?: number } | null;
+    const result = data as { delta?: number } | null;
+    const delta = result?.delta ?? 0;
     const event = clientUpsellEvents.find((e) => e.id === eventId);
     if (event) {
       setClients((prev) =>
         prev.map((c) =>
           c.id === event.client_id
-            ? { ...c, services: patch.services, other_services: patch.other_services, renewal_value: patch.renewal_value, contract_value: patch.renewal_value }
+            ? { ...c, renewal_value: (c.renewal_value ?? 0) + delta, contract_value: (c.contract_value ?? 0) + delta }
             : c
         )
       );
       setClientUpsellEvents((prev) =>
-        prev.map((e) =>
-          e.id === eventId
-            ? {
-                ...e,
-                services_added: patch.added_service ? [patch.added_service] : [],
-                other_services_added: patch.added_other_service ? [patch.added_other_service] : [],
-                new_renewal_value: patch.renewal_value,
-                added_value: result?.added_value ?? e.added_value,
-              }
-            : e
-        )
+        prev.map((e) => {
+          if (e.id === eventId) {
+            return { ...e, new_renewal_value: patch.renewal_value, added_value: patch.renewal_value - (e.previous_renewal_value ?? 0) };
+          }
+          // Every later Upsell for the same client shifts by the same delta — its own
+          // added_value (what IT contributed) stays exactly what it was.
+          if (e.client_id === event.client_id && e.created_at > event.created_at) {
+            return {
+              ...e,
+              previous_renewal_value: e.previous_renewal_value != null ? e.previous_renewal_value + delta : e.previous_renewal_value,
+              new_renewal_value: e.new_renewal_value + delta,
+            };
+          }
+          return e;
+        })
       );
     }
     showNotification('Upsell updated.');
