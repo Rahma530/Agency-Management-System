@@ -667,7 +667,26 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     return { count, total, pct: total === 0 ? 0 : Math.round((count / total) * 100) };
   }, [amRenewalClients, serviceFilter]);
 
-  const month = currentMonthKey();
+  // Owner's 2026-12-05 request: Target must move with the same From/To range Achieved already
+  // follows (see employeeStats' 2026-12-02 note below), not stay pinned to today's real calendar
+  // month regardless of what period the AM is looking at — viewing a past month's Achieved used to
+  // get compared against the CURRENT month's Target, producing a meaningless percentage.
+  //
+  // Two different things share this range now:
+  //  - DISPLAY: every target below is summed across every calendar month whose own month falls
+  //    inside [dueDateFrom, dueDateTo] (same empty-bound-means-unrestricted convention as every
+  //    other tab) — so a range spanning several months adds up each of their targets, same as
+  //    Achieved already adds up every payment in that span regardless of how many months it covers.
+  //  - EDIT: renewal_employee_targets/renewal_overall_targets are still one row per single calendar
+  //    month, so Save still needs exactly one month to write to — the first month touched by the
+  //    selected range (dueDateFrom's own month), falling back to the real current month only when
+  //    no range is set at all.
+  const targetRangeStartMonth = dueDateFrom ? dueDateFrom.slice(0, 7) : null;
+  const targetRangeEndMonth = dueDateTo ? dueDateTo.slice(0, 7) : null;
+  const month = targetRangeStartMonth || currentMonthKey();
+  const targetMonthInRange = (targetMonth: string) =>
+    (!targetRangeStartMonth || targetMonth.slice(0, 7) >= targetRangeStartMonth) &&
+    (!targetRangeEndMonth || targetMonth.slice(0, 7) <= targetRangeEndMonth);
   const employeeStats = useMemo(() => {
     const scopedIds = visibleAgentIds ? Array.from(visibleAgentIds) : agentOptions.map((u) => u.id);
     const achievedByEmployee = new Map<string, number>();
@@ -713,26 +732,34 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       : new Set([
           ...scopedIds,
           ...renewalEmployeeTargets
-            .filter((t) => t.month.slice(0, 7) === month && (!visibleAgentIds || visibleAgentIds.has(t.employee_id)))
+            .filter((t) => targetMonthInRange(t.month) && (!visibleAgentIds || visibleAgentIds.has(t.employee_id)))
             .map((t) => t.employee_id),
         ]);
 
     const rows = Array.from(ids).map((employeeId) => {
       const user = users.find((u) => u.id === employeeId);
-      const target = renewalEmployeeTargets.find((t) => t.employee_id === employeeId && t.month.slice(0, 7) === month);
+      // Summed, not a single find() — a range spanning several months adds up each of their
+      // targets (see this block's own 2026-12-05 note above), same as achievedByEmployee above
+      // already sums every payment/upsell across however many months the range covers.
+      const matchingTargets = renewalEmployeeTargets.filter(
+        (t) => t.employee_id === employeeId && targetMonthInRange(t.month)
+      );
+      const target = matchingTargets.length > 0
+        ? matchingTargets.reduce((sum, t) => sum + t.target_value, 0)
+        : null;
       return {
         employeeId,
         name: user?.name || employeeId,
         isTeamLead: user?.role === 'am_team_lead',
         achieved: achievedByEmployee.get(employeeId) || 0,
-        target: target?.target_value ?? null,
+        target,
       };
     });
 
     // Team Leads listed first (owner's request — e.g. Shahd, as team lead, should appear at the
     // top with a "(TL)" tag), everyone else keeps their existing relative order after that.
     return rows.sort((a, b) => Number(b.isTeamLead) - Number(a.isTeamLead));
-  }, [clientRenewalPayments, clientUpsellEvents, renewalEmployeeTargets, users, month, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
+  }, [clientRenewalPayments, clientUpsellEvents, renewalEmployeeTargets, users, targetRangeStartMonth, targetRangeEndMonth, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
 
   // Quick Target/Achieved summary shown on the Due and Achievements tabs (not just buried inside
   // the separate Team Performance tab) — owner's 2026-11-19 request, then 2026-12-02 request to
@@ -741,7 +768,11 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // one answers "what's the team's overall goal", the Team Performance tab still answers "how is
   // each person doing against their own number". "Achieved" stays exactly what it was: a live sum
   // of real client_renewal_payments rows, never itself editable.
-  const overallTarget = renewalOverallTargets.find((t) => t.month.slice(0, 7) === month)?.target_value ?? 0;
+  // Summed across every month the selected range touches, same reasoning as employeeStats'
+  // per-employee target above (2026-12-05).
+  const overallTarget = renewalOverallTargets
+    .filter((t) => targetMonthInRange(t.month))
+    .reduce((sum, t) => sum + t.target_value, 0);
   const targetAchievedSummary = useMemo(() => {
     const totalAchieved = employeeStats.reduce((sum, row) => sum + row.achieved, 0);
     const pct = overallTarget > 0 ? Math.round((totalAchieved / overallTarget) * 100) : null;
@@ -1445,13 +1476,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       {activeSubTab === 'performance' && (isManagement || isTeamLead) && (
         <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-4 overflow-x-auto">
           <h3 className="text-sm font-bold text-stone-200">Team Performance</h3>
-          {/* "Achieved" below now follows the same AM-adjustable Due date range as the
-              Achievements/Due tabs (owner's 2026-12-02 fix — see employeeStats' own note), not a
-              hardcoded calendar month, so this line always says exactly which renewals are
-              counted — e.g. still showing last month's after the calendar rolls over, as long as
-              the date range above hasn't been narrowed back to just this month. */}
+          {/* Both Achieved and Target below follow the same AM-adjustable Due date range as the
+              Achievements/Due tabs — Achieved since 2026-12-02 (see employeeStats' own note),
+              Target since 2026-12-05 (see the targetRangeStartMonth/targetMonthInRange note
+              above) — so this line always says exactly which period both numbers are comparing,
+              and the two can never drift onto different months again. */}
           <p className="text-[11px] text-stone-500 mb-3">
-            Achieved for: {dueDateFrom || '…'} → {dueDateTo || '…'} (Target still compares to this calendar month)
+            Achieved and Target for: {dueDateFrom || '…'} → {dueDateTo || '…'}
           </p>
           <table className="w-full text-sm min-w-[480px]">
             <thead>
@@ -1475,7 +1506,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               {employeeStats.length === 0 && (
                 <tr>
                   <td colSpan={canManageTargets ? 4 : 3} className="p-4 text-center text-stone-500 text-xs">
-                    No data for this month yet.
+                    No data for this period yet.
                   </td>
                 </tr>
               )}
