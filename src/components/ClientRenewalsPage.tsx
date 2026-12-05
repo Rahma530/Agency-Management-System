@@ -334,6 +334,24 @@ const businessMonthKeyFor = (iso: string): string => {
 };
 const cycleSequence = (client: ClientRecord) => (client.renewal_history_count ?? 0) + 1;
 
+// Owner's 2026-12-05 report: Delete wasn't showing on the Upsell tab even for the client's
+// single latest Upsell, where it should. The original check compared client.renewal_value (or
+// contract_value) to the event's new_renewal_value with strict `===` — fragile against the two
+// columns holding numerically-equal but differently-typed/rounded values (e.g. one coming back
+// as "15000" and the other as 15000, or a tiny floating-point drift from an earlier edit's delta
+// arithmetic). This compares both as numbers with a small tolerance instead, and accepts a match
+// against EITHER renewal_value or contract_value (not just whichever one the `??` happened to
+// pick first) — either one being the client's live current value is enough.
+const amountsMatch = (a: number | string | null | undefined, b: number | string | null | undefined): boolean => {
+  if (a == null || b == null) return false;
+  const numA = typeof a === 'number' ? a : Number(a);
+  const numB = typeof b === 'number' ? b : Number(b);
+  if (Number.isNaN(numA) || Number.isNaN(numB)) return false;
+  return Math.abs(numA - numB) < 0.01;
+};
+const isClientsCurrentUpsellValue = (client: ClientRecord | undefined, event: ClientUpsellEventRecord): boolean =>
+  !!client && (amountsMatch(client.renewal_value, event.new_renewal_value) || amountsMatch(client.contract_value, event.new_renewal_value));
+
 // First/last day of the current month, in the same yyyy-mm-dd shape as client.renewal_date — only
 // the STARTING values for the manual date-range pickers below, never recomputed after that; the
 // AM can move them to any period they're actually working.
@@ -939,6 +957,31 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         achievedByEmployee.set(e.recorded_by, (achievedByEmployee.get(e.recorded_by) || 0) + e.added_value);
       });
 
+    // Owner's 2026-12-05 request: a brand-new client's FULL value counts toward the registering
+    // AM's "Achieved" figure here too — renewal payments, Upsells and New Client registrations are
+    // all a financial result the same way, so all three get summed into the same total per AM.
+    // Unlike the Upsell case above (added_value — a delta on top of an existing base), a New
+    // Client has no earlier base to avoid double-counting against, so its own full contract/
+    // renewal value is what's credited, same date range (matched against the client's own
+    // created_at/registration date, same field amRenewalNewClientEvents already uses) and the
+    // same visibility scoping (against am_renewal_registered_by, the actual registering AM, not
+    // am_agent_id, which can differ when a client was later reassigned).
+    clients
+      .filter(
+        (c) =>
+          !!c.am_renewal_registered_by &&
+          (!dueDateFrom || (c.created_at || '').slice(0, 10) >= dueDateFrom) &&
+          (!dueDateTo || (c.created_at || '').slice(0, 10) <= dueDateTo) &&
+          (!visibleAgentIds || visibleAgentIds.has(c.am_renewal_registered_by))
+      )
+      .forEach((c) => {
+        const registeredBy = c.am_renewal_registered_by as string;
+        const value = Number(c.contract_value ?? c.renewal_value ?? 0);
+        if (!Number.isNaN(value) && value > 0) {
+          achievedByEmployee.set(registeredBy, (achievedByEmployee.get(registeredBy) || 0) + value);
+        }
+      });
+
     // When an Agent filter is set, show ONLY that agent — not that agent plus every other
     // employee who happens to have a target set for this month (the earlier bug: Farah kept
     // showing up alongside Malak because the target-holder list was merged in unconditionally,
@@ -975,7 +1018,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     // Team Leads listed first (owner's request — e.g. Shahd, as team lead, should appear at the
     // top with a "(TL)" tag), everyone else keeps their existing relative order after that.
     return rows.sort((a, b) => Number(b.isTeamLead) - Number(a.isTeamLead));
-  }, [clientRenewalPayments, clientUpsellEvents, renewalEmployeeTargets, users, targetRangeStartMonth, targetRangeEndMonth, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
+  }, [clientRenewalPayments, clientUpsellEvents, clients, renewalEmployeeTargets, users, targetRangeStartMonth, targetRangeEndMonth, dueDateFrom, dueDateTo, visibleAgentIds, agentOptions, agentFilter]);
 
   // Quick Target/Achieved summary shown on the Due and Achievements tabs (not just buried inside
   // the separate Team Performance tab) — owner's 2026-11-19 request, then 2026-12-02 request to
@@ -1767,8 +1810,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                   ].join(', ') || '—';
                 // Delete stays restricted to the client's CURRENT Upsell only (unwinding services
                 // on an older delete isn't safe to automate) — mirrors delete_client_upsell_event.
-                const isCurrent =
-                  !!client && (client.renewal_value ?? client.contract_value ?? null) === event.new_renewal_value;
+                const isCurrent = isClientsCurrentUpsellValue(client, event);
                 const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
                 if (editingUpsellId === event.id) {
                   return (
@@ -1871,7 +1913,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             const addedLabel =
               [...event.services_added.map((s) => SERVICE_LABELS[s] || s), ...event.other_services_added].join(', ') ||
               '—';
-            const isCurrent = !!client && (client.renewal_value ?? client.contract_value ?? null) === event.new_renewal_value;
+            const isCurrent = isClientsCurrentUpsellValue(client, event);
             const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
             const isEditing = editingUpsellId === event.id;
             return (
