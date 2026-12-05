@@ -45,6 +45,7 @@ import {
   UpsellServiceOption,
   UserRecord,
 } from '../types/database';
+import { PAYMENT_CHANNEL_LABELS, PAYMENT_CHANNEL_OPTIONS } from '../lib/paymentChannels';
 import { getClientServices, getClientCustomServices, SERVICE_LABELS, CLIENT_SERVICE_OPTIONS } from '../lib/clientServices';
 import { splitClientServices } from '../lib/clientServices';
 import { supabase } from '../lib/supabase';
@@ -241,20 +242,9 @@ const InlineFilePreview: React.FC<{
   );
 };
 
-// Order and labels per the owner's 2026-12-02 brief (object key order drives the dropdown's
-// option order — see the two <select> blocks below, both of which iterate Object.keys(...) in
-// declaration order, not alphabetically). 'masry' keeps its original DB value — see
-// RenewalPaymentChannel's own comment in types/database.ts — only its label is new.
-const PAYMENT_CHANNEL_LABELS: Record<RenewalPaymentChannel, string> = {
-  masry: 'Egyptian Bank Account',
-  al_mashreq: 'Al Mashreq Account',
-  western_union: 'Western Union',
-  saudi_bank: 'Saudi Account',
-  mahdy: 'Mahdy',
-  tabby: 'Tabby',
-  tamara: 'Tamara',
-  kesra: 'Kesra',
-};
+// PAYMENT_CHANNEL_LABELS moved to ../lib/paymentChannels.ts (2026-12-05) so
+// ClientRegistrationModal's new "New Client" payment-channel field and the Upsell popover's own
+// new one can share the exact same labels/order instead of duplicating this map.
 
 const DURATION_OPTIONS: { value: 1 | 3 | 6 | 12; label: string }[] = [
   { value: 1, label: '1 month' },
@@ -528,6 +518,9 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // the in-flight save/delete per row, same pattern as PaymentHistoryPopover above.
   const [editingUpsellId, setEditingUpsellId] = useState<string | null>(null);
   const [upsellValueInput, setUpsellValueInput] = useState('');
+  // Owner's 2026-12-05 request: the Upsell's own "جهة الدفع" (Paid To) is now editable here too,
+  // same as the New Renewal Value already is. See 20270240000000_upsell_new_client_payment_channel.sql.
+  const [upsellPaymentChannelInput, setUpsellPaymentChannelInput] = useState<RenewalPaymentChannel | ''>('');
   const [upsellBusyId, setUpsellBusyId] = useState<string | null>(null);
   const [upsellRowError, setUpsellRowError] = useState<{ id: string; message: string } | null>(null);
   const [newClientUndoError, setNewClientUndoError] = useState<{ id: string; message: string } | null>(null);
@@ -664,6 +657,20 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     return map;
   }, [clientContracts]);
 
+  // Same indexing reasoning as paymentsByClientId/contractsByClientId above — the "full details"
+  // popover (ClientRenewalDetailsPopover) now also needs a client's Upsells, and re-scanning the
+  // whole clientUpsellEvents array with .filter() on every open would have the same unnecessary
+  // "scales with the total, not with what's on screen" cost those two were fixed for.
+  const clientUpsellEventsByClientId = useMemo(() => {
+    const map = new Map<string, ClientUpsellEventRecord[]>();
+    for (const u of clientUpsellEvents) {
+      const list = map.get(u.client_id);
+      if (list) list.push(u);
+      else map.set(u.client_id, [u]);
+    }
+    return map;
+  }, [clientUpsellEvents]);
+
   // Bug found 2026-12-03 (owner report: a renewal an AM confirmed and got paid for never showed
   // in Achievements, even though its amount correctly counted toward Team Performance). Root
   // cause: record_client_renewal_payment/confirm_client_renewal (the Supabase RPCs) always set
@@ -766,6 +773,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
         renewal_value: valueNum,
         added_service: (event.services_added[0] as ServiceType) ?? null,
         added_other_service: event.other_services_added[0] ?? null,
+        payment_channel: upsellPaymentChannelInput || null,
       });
       setEditingUpsellId(null);
     } catch (err) {
@@ -1734,7 +1742,21 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 const servicesLabel = getClientServices(client).map((s) => SERVICE_LABELS[s] || s).join(', ') || '—';
                 return (
                   <tr key={client.id} className="border-b border-stone-800/40 hover:bg-stone-800/20 transition-colors">
-                    <td className="p-3.5 font-bold text-stone-200">{client.name}</td>
+                    <td className="p-3.5 font-bold text-stone-200">
+                      {/* Owner's 2026-12-05 request: same "full details" popover as every other
+                          tab, opened by clicking the client's name here too. */}
+                      <button
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                          setDetailsClientId(client.id);
+                        }}
+                        className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                        title="View this client's full renewal details: contract, invoices, duration, dates and payment method"
+                      >
+                        {client.name}
+                      </button>
+                    </td>
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{(client.created_at || '').slice(0, 10)}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{servicesLabel}</td>
                     <td className="p-3.5 text-stone-200 font-mono">{(client.contract_value ?? 0).toLocaleString()}</td>
@@ -1786,7 +1808,16 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             const servicesLabel = getClientServices(client).map((s) => SERVICE_LABELS[s] || s).join(', ') || '—';
             return (
               <div key={client.id} className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-3.5 space-y-2.5">
-                <div className="font-bold text-stone-200 text-sm">{client.name}</div>
+                <button
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                    setDetailsClientId(client.id);
+                  }}
+                  className="font-bold text-stone-200 text-sm underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                >
+                  {client.name}
+                </button>
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
                   <div>
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Date Registered</div>
@@ -1851,6 +1882,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <th className="p-3.5">Service Added</th>
                 <th className="p-3.5">New Renewal Value</th>
                 <th className="p-3.5">Added Value</th>
+                <th className="p-3.5">Paid To</th>
                 <th className="p-3.5">Recorded By</th>
                 <th className="p-3.5">Actions</th>
               </tr>
@@ -1868,7 +1900,23 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 if (editingUpsellId === event.id) {
                   return (
                     <tr key={event.id} className="border-b border-stone-800/40 bg-black/20">
-                      <td className="p-3.5 font-bold text-stone-200">{client?.name || event.client_id}</td>
+                      <td className="p-3.5 font-bold text-stone-200">
+                        {client ? (
+                          <button
+                            onClick={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                              setDetailsClientId(client.id);
+                            }}
+                            className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                            title="View this client's full renewal details: contract, invoices, duration, dates and payment method"
+                          >
+                            {client.name}
+                          </button>
+                        ) : (
+                          event.client_id
+                        )}
+                      </td>
                       <td className="p-3.5 text-stone-300 font-mono text-xs">{event.created_at.slice(0, 10)}</td>
                       <td className="p-3.5 text-stone-300 text-xs">{addedLabel}</td>
                       <td className="p-3.5">
@@ -1880,6 +1928,20 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         />
                       </td>
                       <td className="p-3.5 text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</td>
+                      <td className="p-3.5">
+                        <select
+                          value={upsellPaymentChannelInput}
+                          onChange={(e) => setUpsellPaymentChannelInput(e.target.value as RenewalPaymentChannel)}
+                          className="px-2 py-1 rounded-lg text-xs bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                        >
+                          <option value="">Not recorded</option>
+                          {PAYMENT_CHANNEL_OPTIONS.map((c) => (
+                            <option key={c} value={c}>
+                              {PAYMENT_CHANNEL_LABELS[c]}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
                       <td className="p-3.5 text-stone-300 text-xs">{recordedByUser?.name || event.recorded_by}</td>
                       <td className="p-3.5">
                         <div className="flex items-center gap-1.5">
@@ -1907,11 +1969,30 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 }
                 return (
                   <tr key={event.id} className="border-b border-stone-800/40 hover:bg-stone-800/20 transition-colors">
-                    <td className="p-3.5 font-bold text-stone-200">{client?.name || event.client_id}</td>
+                    <td className="p-3.5 font-bold text-stone-200">
+                      {client ? (
+                        <button
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                            setDetailsClientId(client.id);
+                          }}
+                          className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                          title="View this client's full renewal details: contract, invoices, duration, dates and payment method"
+                        >
+                          {client.name}
+                        </button>
+                      ) : (
+                        event.client_id
+                      )}
+                    </td>
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{event.created_at.slice(0, 10)}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{addedLabel}</td>
                     <td className="p-3.5 text-stone-200 font-mono">{event.new_renewal_value.toLocaleString()}</td>
                     <td className="p-3.5 text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</td>
+                    <td className="p-3.5 text-stone-200 whitespace-nowrap">
+                      {event.payment_channel ? PAYMENT_CHANNEL_LABELS[event.payment_channel] : 'Not recorded'}
+                    </td>
                     <td className="p-3.5 text-stone-300 text-xs">{recordedByUser?.name || event.recorded_by}</td>
                     <td className="p-3.5">
                       <div className="flex items-center gap-1.5">
@@ -1919,6 +2000,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                           onClick={() => {
                             setEditingUpsellId(event.id);
                             setUpsellValueInput(String(event.new_renewal_value));
+                            setUpsellPaymentChannelInput(event.payment_channel ?? '');
                             setUpsellRowError(null);
                           }}
                           className="px-2 py-1 rounded-lg text-xs text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
@@ -1940,7 +2022,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               })}
               {amRenewalUpsellEvents.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="p-6 text-center text-stone-500 text-xs">
+                  <td colSpan={8} className="p-6 text-center text-stone-500 text-xs">
                     No Upsells recorded yet.
                   </td>
                 </tr>
@@ -1964,7 +2046,20 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             const isEditing = editingUpsellId === event.id;
             return (
               <div key={event.id} className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-3.5 space-y-2.5">
-                <div className="font-bold text-stone-200 text-sm">{client?.name || event.client_id}</div>
+                {client ? (
+                  <button
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                      setDetailsClientId(client.id);
+                    }}
+                    className="font-bold text-stone-200 text-sm underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                  >
+                    {client.name}
+                  </button>
+                ) : (
+                  <div className="font-bold text-stone-200 text-sm">{event.client_id}</div>
+                )}
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
                   <div>
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Date</div>
@@ -1989,6 +2084,27 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       />
                     ) : (
                       <div className="text-stone-200 font-mono">{event.new_renewal_value.toLocaleString()}</div>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Paid To</div>
+                    {isEditing ? (
+                      <select
+                        value={upsellPaymentChannelInput}
+                        onChange={(e) => setUpsellPaymentChannelInput(e.target.value as RenewalPaymentChannel)}
+                        className="w-full mt-1 px-2 py-1 rounded-lg text-xs bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                      >
+                        <option value="">Not recorded</option>
+                        {PAYMENT_CHANNEL_OPTIONS.map((c) => (
+                          <option key={c} value={c}>
+                            {PAYMENT_CHANNEL_LABELS[c]}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="text-stone-300">
+                        {event.payment_channel ? PAYMENT_CHANNEL_LABELS[event.payment_channel] : 'Not recorded'}
+                      </div>
                     )}
                   </div>
                   <div>
@@ -2022,6 +2138,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         onClick={() => {
                           setEditingUpsellId(event.id);
                           setUpsellValueInput(String(event.new_renewal_value));
+                          setUpsellPaymentChannelInput(event.payment_channel ?? '');
                           setUpsellRowError(null);
                         }}
                         className="px-2.5 py-1.5 rounded-lg text-xs text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
@@ -2352,6 +2469,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           client={detailsClient}
           events={clientRenewalEventsByClientId[detailsClient.id] || []}
           payments={paymentsByClientId.get(detailsClient.id) || []}
+          upsellEvents={clientUpsellEventsByClientId.get(detailsClient.id) || []}
           existingContracts={contractsByClientId.get(detailsClient.id) || []}
           anchor={popoverAnchor}
           onClose={() => setDetailsClientId(null)}
@@ -3318,20 +3436,30 @@ const ClientRenewalDetailsPopover: React.FC<{
   client: ClientRecord;
   events: ClientRenewalEventRecord[];
   payments: ClientRenewalPaymentRecord[];
+  // Owner's 2026-12-05 request: this same "full details" popover, opened by clicking a client's
+  // name from ANY tab (Due/Renewal/Achievements/New Client/Upsell, not just Due/Renewal as
+  // before), must also show that client's Upsells and their own "New Client" registration event
+  // (if any) in the SAME merged timeline — each with its own payment channel ("جهة الدفع"), not
+  // just a renewal payment's. See 20270240000000_upsell_new_client_payment_channel.sql, which
+  // added payment_channel to client_upsell_events and
+  // am_renewal_registration_payment_channel to clients for exactly this.
+  upsellEvents: ClientUpsellEventRecord[];
   existingContracts: ClientContractRecord[];
   anchor: { x: number; y: number };
   onClose: () => void;
-}> = ({ client, events, payments, existingContracts, anchor, onClose }) => {
+}> = ({ client, events, payments, upsellEvents, existingContracts, anchor, onClose }) => {
   const latestContract = useMemo(
     () => existingContracts.slice().sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))[0] ?? null,
     [existingContracts]
   );
   const [contractUrls, refreshContractUrl] = useSignedUrls('client-contracts', [latestContract?.storage_path]);
 
-  type MergedRenewalEntry = {
-    sequence: number;
+  type MergedTimelineEntry = {
+    key: string;
+    type: 'Renewal' | 'Upsell' | 'New Client';
+    typeLabel: string;
     date: string | null;
-    durationMonths: 1 | 3 | 6 | 12 | null;
+    details: string;
     paymentChannel: RenewalPaymentChannel | null;
     screenshotPath: string | null;
     newContractPath: string | null;
@@ -3340,9 +3468,20 @@ const ClientRenewalDetailsPopover: React.FC<{
   // Merge by renewal_sequence: an event row supplies the confirmed date (and, for an old
   // pre-ledger renewal, its own screenshot); a payment row (or the latest of several, for an
   // installment plan sharing one sequence) supplies duration/payment method/amount and that
-  // renewal's own screenshot/contract if one was uploaded specifically with it.
+  // renewal's own screenshot/contract if one was uploaded specifically with it. Upsells and the
+  // client's own "New Client" registration (if any) are merged into the SAME timeline, sorted by
+  // date, rather than kept in a separate table — each tagged by Type so they're still easy to
+  // tell apart.
   const merged = useMemo(() => {
-    const bySequence = new Map<number, MergedRenewalEntry>();
+    type RenewalEntry = {
+      sequence: number;
+      date: string | null;
+      durationMonths: 1 | 3 | 6 | 12 | null;
+      paymentChannel: RenewalPaymentChannel | null;
+      screenshotPath: string | null;
+      newContractPath: string | null;
+    };
+    const bySequence = new Map<number, RenewalEntry>();
     for (const e of events) {
       bySequence.set(e.renewal_sequence, {
         sequence: e.renewal_sequence,
@@ -3371,8 +3510,53 @@ const ClientRenewalDetailsPopover: React.FC<{
         newContractPath: latest.new_contract_path || null,
       });
     }
-    return Array.from(bySequence.values()).sort((a, b) => b.sequence - a.sequence);
-  }, [events, payments]);
+
+    const renewalRows: MergedTimelineEntry[] = Array.from(bySequence.values()).map((entry) => ({
+      key: `renewal-${entry.sequence}`,
+      type: 'Renewal' as const,
+      typeLabel: `Renewal #${entry.sequence}`,
+      date: entry.date,
+      details: entry.durationMonths
+        ? DURATION_OPTIONS.find((d) => d.value === entry.durationMonths)?.label || `${entry.durationMonths} months`
+        : 'Not recorded',
+      paymentChannel: entry.paymentChannel,
+      screenshotPath: entry.screenshotPath,
+      newContractPath: entry.newContractPath,
+    }));
+
+    const upsellRows: MergedTimelineEntry[] = upsellEvents.map((u) => ({
+      key: `upsell-${u.id}`,
+      type: 'Upsell' as const,
+      typeLabel: 'Upsell',
+      date: u.created_at.slice(0, 10),
+      details:
+        [...u.services_added.map((s) => SERVICE_LABELS[s] || s), ...u.other_services_added].join(', ') || '—',
+      paymentChannel: u.payment_channel,
+      screenshotPath: null,
+      newContractPath: null,
+    }));
+
+    // Only a client actually registered through the AM Renewal page's own "New Client" event has
+    // one of these — every other client (ordinary Client Onboarding) has no such row at all.
+    const newClientRows: MergedTimelineEntry[] = client.am_renewal_registered_by
+      ? [
+          {
+            key: 'new-client',
+            type: 'New Client' as const,
+            typeLabel: 'New Client',
+            date: (client.created_at || '').slice(0, 10) || null,
+            details: 'Registered',
+            paymentChannel: client.am_renewal_registration_payment_channel ?? null,
+            screenshotPath: null,
+            newContractPath: null,
+          },
+        ]
+      : [];
+
+    return [...renewalRows, ...upsellRows, ...newClientRows].sort((a, b) =>
+      (b.date || '').localeCompare(a.date || '')
+    );
+  }, [events, payments, upsellEvents, client.am_renewal_registered_by, client.created_at, client.am_renewal_registration_payment_channel]);
 
   const [screenshotUrls, refreshScreenshotUrl] = useSignedUrls(
     'client-renewal-payments',
@@ -3417,54 +3601,59 @@ const ClientRenewalDetailsPopover: React.FC<{
       </table>
 
       {merged.length === 0 ? (
-        <p className="text-xs text-stone-500 mt-3">No renewals confirmed yet for this client.</p>
+        <p className="text-xs text-stone-500 mt-3">No renewals, Upsells or New Client registration recorded yet for this client.</p>
       ) : (
         <div className="mt-3 overflow-x-auto rounded-lg border border-stone-800/60">
-          <table className="w-full text-xs border-collapse min-w-[460px]">
+          <table className="w-full text-xs border-collapse min-w-[520px]">
             <thead>
               <tr className="bg-stone-800/50 text-stone-500 text-[10px] uppercase tracking-wide">
-                <th className="py-2 px-2.5 text-left font-medium">Renewal</th>
+                <th className="py-2 px-2.5 text-left font-medium">Event</th>
                 <th className="py-2 px-2.5 text-left font-medium">Date</th>
-                <th className="py-2 px-2.5 text-left font-medium">Duration</th>
+                <th className="py-2 px-2.5 text-left font-medium">Details</th>
                 <th className="py-2 px-2.5 text-left font-medium">Paid To</th>
                 <th className="py-2 px-2.5 text-left font-medium">Invoice</th>
                 <th className="py-2 px-2.5 text-left font-medium">Contract</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-800/60">
-              {merged.map((entry) => {
-                const durationLabel = entry.durationMonths
-                  ? DURATION_OPTIONS.find((d) => d.value === entry.durationMonths)?.label || `${entry.durationMonths} months`
-                  : 'Not recorded';
-                return (
-                  <tr key={entry.sequence} className="bg-black/20 align-middle">
-                    <td className="py-2 px-2.5">
-                      <span className="px-1.5 py-0.5 rounded-md bg-stone-800 text-stone-200 font-semibold text-[11px] whitespace-nowrap">
-                        #{entry.sequence}
-                      </span>
-                    </td>
-                    <td className="py-2 px-2.5 text-stone-300 font-mono text-[11px] whitespace-nowrap">{entry.date || '—'}</td>
-                    <td className="py-2 px-2.5 text-stone-200 whitespace-nowrap">{durationLabel}</td>
-                    <td className="py-2 px-2.5 text-stone-200 whitespace-nowrap">
-                      {entry.paymentChannel ? PAYMENT_CHANNEL_LABELS[entry.paymentChannel] : 'Not recorded'}
-                    </td>
-                    <td className="py-2 px-2.5">
-                      {entry.screenshotPath ? (
-                        <InlineFilePreview url={screenshotUrls[entry.screenshotPath] || ''} alt="Transfer screenshot" size={36} onRetry={() => refreshScreenshotUrl(entry.screenshotPath as string)} />
-                      ) : (
-                        <span className="text-amber-400/80 text-[10px]">—</span>
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5">
-                      {entry.newContractPath ? (
-                        <InlineFilePreview url={perEntryContractUrls[entry.newContractPath] || ''} alt="Contract uploaded with this renewal" size={36} onRetry={() => refreshPerEntryContractUrl(entry.newContractPath as string)} />
-                      ) : (
-                        <span className="text-stone-600 text-[10px]">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+              {merged.map((entry) => (
+                <tr key={entry.key} className="bg-black/20 align-middle">
+                  <td className="py-2 px-2.5">
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md font-semibold text-[11px] whitespace-nowrap ${
+                        entry.type === 'Upsell'
+                          ? 'bg-purple-900/40 text-purple-300'
+                          : entry.type === 'New Client'
+                            ? 'bg-emerald-900/30 text-emerald-300'
+                            : 'bg-stone-800 text-stone-200'
+                      }`}
+                    >
+                      {entry.typeLabel}
+                    </span>
+                  </td>
+                  <td className="py-2 px-2.5 text-stone-300 font-mono text-[11px] whitespace-nowrap">{entry.date || '—'}</td>
+                  <td className="py-2 px-2.5 text-stone-200 whitespace-nowrap">{entry.details}</td>
+                  <td className="py-2 px-2.5 text-stone-200 whitespace-nowrap">
+                    {entry.paymentChannel ? PAYMENT_CHANNEL_LABELS[entry.paymentChannel] : 'Not recorded'}
+                  </td>
+                  <td className="py-2 px-2.5">
+                    {entry.screenshotPath ? (
+                      <InlineFilePreview url={screenshotUrls[entry.screenshotPath] || ''} alt="Transfer screenshot" size={36} onRetry={() => refreshScreenshotUrl(entry.screenshotPath as string)} />
+                    ) : entry.type === 'Renewal' ? (
+                      <span className="text-amber-400/80 text-[10px]">—</span>
+                    ) : (
+                      <span className="text-stone-600 text-[10px]">—</span>
+                    )}
+                  </td>
+                  <td className="py-2 px-2.5">
+                    {entry.newContractPath ? (
+                      <InlineFilePreview url={perEntryContractUrls[entry.newContractPath] || ''} alt="Contract uploaded with this renewal" size={36} onRetry={() => refreshPerEntryContractUrl(entry.newContractPath as string)} />
+                    ) : (
+                      <span className="text-stone-600 text-[10px]">—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
@@ -3820,6 +4009,9 @@ const UpsellPopover: React.FC<{
     renewal_value: number;
     added_service: ServiceType | null;
     added_other_service: string | null;
+    // Owner's 2026-12-05 request: "جهة الدفع" (Paid To) for an Upsell too, same as a renewal
+    // payment already has.
+    payment_channel: RenewalPaymentChannel | null;
   }) => Promise<void>;
   // upsell_service_options (2026-12-03) — see the prop comment on ClientRenewalsPageProps.
   // Adding is open to everyone who can reach this popover; only removing is restricted.
@@ -3835,6 +4027,7 @@ const UpsellPopover: React.FC<{
   const [newRenewalValue, setNewRenewalValue] = useState(
     client.renewal_value != null ? String(client.renewal_value) : client.contract_value != null ? String(client.contract_value) : ''
   );
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel | ''>('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
   // Add-new-catalog-option mini-form — open to every role that reaches this popover (am_agent
@@ -3858,6 +4051,10 @@ const UpsellPopover: React.FC<{
     const renewalValueNum = Number(newRenewalValue);
     if (!newRenewalValue || Number.isNaN(renewalValueNum) || renewalValueNum <= 0) {
       setError('Enter the new renewal value.');
+      return;
+    }
+    if (!paymentChannel) {
+      setError('Select the payment channel ("Paid To") for this Upsell.');
       return;
     }
     setError('');
@@ -3887,6 +4084,7 @@ const UpsellPopover: React.FC<{
         renewal_value: renewalValueNum,
         added_service: newCoreService,
         added_other_service: newOtherService,
+        payment_channel: paymentChannel || null,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong while recording this upsell.');
@@ -4000,6 +4198,22 @@ const UpsellPopover: React.FC<{
             onChange={(e) => setNewRenewalValue(e.target.value)}
             className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
           />
+        </label>
+
+        <label className="block text-xs text-stone-400">
+          Paid To
+          <select
+            value={paymentChannel}
+            onChange={(e) => setPaymentChannel(e.target.value as RenewalPaymentChannel)}
+            className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+          >
+            <option value="">Select...</option>
+            {PAYMENT_CHANNEL_OPTIONS.map((c) => (
+              <option key={c} value={c}>
+                {PAYMENT_CHANNEL_LABELS[c]}
+              </option>
+            ))}
+          </select>
         </label>
 
         {error && <p className="text-xs text-rose-400">{error}</p>}

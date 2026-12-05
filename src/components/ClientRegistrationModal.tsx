@@ -1,10 +1,11 @@
 import React, { useRef, useState } from 'react';
 import { X, UserCheck, Sparkles, Building2, Briefcase, DollarSign, Calendar, Phone, Layers, Globe, ChevronDown, FileSignature, StickyNote, Plus } from 'lucide-react';
-import { ClientRecord, ClientSector, ServiceType, UserRecord } from '../types/database';
+import { ClientRecord, ClientSector, RenewalPaymentChannel, ServiceType, UserRecord } from '../types/database';
 import { getClientServices, getClientCustomServices } from '../lib/clientServices';
 import { COMPREHENSIVE_SERVICES, CLIENT_SERVICE_OPTIONS, ClientServiceOption, splitClientServices } from '../lib/clientServices';
 import { CONTRACT_ALLOWED_MIME_TYPES, CONTRACT_MAX_FILE_SIZE_BYTES, formatContractFileSize } from '../lib/clientContracts';
 import { ClientCompanyId, CLIENT_COMPANY_OPTIONS } from '../lib/clientCompany';
+import { PAYMENT_CHANNEL_LABELS, PAYMENT_CHANNEL_OPTIONS } from '../lib/paymentChannels';
 
 interface ClientRegistrationModalProps {
   isOpen: boolean;
@@ -45,6 +46,11 @@ interface ClientRegistrationModalProps {
       am_team_lead_id?: string;
       am_agent_id?: string;
       sales_brief?: string;
+      // Owner's 2026-12-05 request: "جهة الدفع" (Paid To) for a New Client registration, same as
+      // a renewal payment already has — only meaningful (and only ever asked for) when this
+      // modal is opened from the AM Renewal page's own "New Client" event (isAmRenewalEvent).
+      // See 20270240000000_upsell_new_client_payment_channel.sql.
+      payment_channel?: RenewalPaymentChannel;
     },
     contractFile: File | null,
     isAmRenewalEvent?: boolean
@@ -111,6 +117,10 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
   const [renewalDateTouched, setRenewalDateTouched] = useState(false);
   const [amAgentId, setAmAgentId] = useState(prefillFrom?.am_agent_id || '');
   const [salesBrief, setSalesBrief] = useState(prefillFrom?.sales_brief || '');
+  // Owner's 2026-12-05 request: only asked for a New Client event (isAmRenewalEvent) — the
+  // ordinary Client Onboarding flow has never collected a payment at registration, so this field
+  // only exists/renders here, never for that flow.
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel | ''>('');
   const [contractFile, setContractFile] = useState<File | null>(null);
   const [contractFileError, setContractFileError] = useState('');
   const contractFileInputRef = useRef<HTMLInputElement>(null);
@@ -161,6 +171,10 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
       setErrorMsg('Please add a link for this client (website, social media profile, Drive folder — anything that identifies them).');
       return;
     }
+    if (isAmRenewalEvent && !paymentChannel) {
+      setErrorMsg('Please select the payment channel ("Paid To") for this New Client registration.');
+      return;
+    }
 
     setIsSubmitting(true);
     setErrorMsg('');
@@ -186,6 +200,7 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
           am_team_lead_id: soleActiveAmTeamLeadId,
           ...(isManagementForm ? { am_agent_id: amAgentId || undefined } : {}),
           sales_brief: salesBrief.trim() || undefined,
+          ...(isAmRenewalEvent && paymentChannel ? { payment_channel: paymentChannel } : {}),
         },
         contractFile,
         isAmRenewalEvent
@@ -213,6 +228,7 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
       setContractFile(null);
       setContractFileError('');
       setRenewalDateTouched(false);
+      setPaymentChannel('');
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Error registering client');
@@ -711,6 +727,35 @@ export const ClientRegistrationModal: React.FC<ClientRegistrationModalProps> = (
               </p>
             </div>
           </div>
+
+          {/* Only for the AM Renewal page's own "New Client" event — owner's 2026-12-05 request
+              for "جهة الدفع" (Paid To) here too, same as a renewal payment already has. The
+              ordinary Client Onboarding flow never collects a payment at registration, so this
+              never shows there. */}
+          {isAmRenewalEvent && (
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--lilac)' }}>
+                Paid To
+              </label>
+              <select
+                value={paymentChannel}
+                onChange={(e) => setPaymentChannel(e.target.value as RenewalPaymentChannel)}
+                className="w-full px-3 py-2.5 rounded-xl text-sm transition-all focus:outline-none focus:ring-1 focus:ring-purple-400"
+                style={{
+                  background: 'rgba(10, 10, 13, 0.8)',
+                  border: '1px solid var(--border-soft)',
+                  color: 'var(--white)',
+                }}
+              >
+                <option value="">Select...</option>
+                {PAYMENT_CHANNEL_OPTIONS.map((c) => (
+                  <option key={c} value={c}>
+                    {PAYMENT_CHANNEL_LABELS[c]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--lilac)' }}>

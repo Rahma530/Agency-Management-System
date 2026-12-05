@@ -260,6 +260,12 @@ export interface ClientRecord {
   // 20270115000000_am_renewal_scope.sql. This, not sales_owner_id being null, is what the AM
   // Renewal page filters on.
   am_renewal_registered_by?: string | null;
+  // The payment channel ("Paid To") used for this client's own registration, when registered via
+  // the AM Renewal page's "New Client" event — owner's 2026-12-05 request to show "جهة الدفع" for
+  // a New Client event too, the same as it already does for a renewal payment. Null for every
+  // client NOT registered through that event, and for New Client rows registered before this field
+  // existed. See 20270240000000_upsell_new_client_payment_channel.sql.
+  am_renewal_registration_payment_channel?: RenewalPaymentChannel | null;
   // "Hold" (displayed label only — the stored status value stays 'paused', see
   // src/lib/clientStatus.ts) duration fields. Required when set_client_status() transitions a
   // client into 'paused'; cleared back to null by that same RPC whenever the client leaves
@@ -377,7 +383,7 @@ export interface ClientAccessFields {
 // 20270112000000_fix_design_drive_link_select_grant.sql, which fixed create_task_copy() failing
 // outright for any client-linked task (a separate, more serious symptom of the same oversight).
 export const NON_SENSITIVE_CLIENT_COLUMNS =
-  'id, name, sector, industry, company, client_contact_name, phone_number, website_or_social_link, services, other_services, status, sales_owner_id, am_agent_id, am_team_lead_id, contract_value, start_date, renewal_date, renewal_history_count, am_team_lead_viewed_at, churn_reason, churned_at, portal_slug, due_value, remaining_value, contract_duration_months, sales_brief, am_agent_assigned_at, profit_margin_pct, created_at, is_inhouse, sort_order, design_drive_link, renewal_value, am_renewal_registered_by, hold_started_on, hold_expected_end_on, hold_note' as const;
+  'id, name, sector, industry, company, client_contact_name, phone_number, website_or_social_link, services, other_services, status, sales_owner_id, am_agent_id, am_team_lead_id, contract_value, start_date, renewal_date, renewal_history_count, am_team_lead_viewed_at, churn_reason, churned_at, portal_slug, due_value, remaining_value, contract_duration_months, sales_brief, am_agent_assigned_at, profit_margin_pct, created_at, is_inhouse, sort_order, design_drive_link, renewal_value, am_renewal_registered_by, am_renewal_registration_payment_channel, hold_started_on, hold_expected_end_on, hold_note' as const;
 // IMPORTANT: this is a STAFF-side allowlist only. It is a frontend convenience, not a security
 // boundary — Postgres RLS restricts which ROWS a session can see, never which COLUMNS, so any
 // query that reaches a `clients` row (via RLS) can request `select=*` and read every column on
@@ -835,6 +841,10 @@ export interface ClientUpsellEventRecord {
   added_value: number;
   recorded_by: string;
   created_at: string;
+  // Owner's 2026-12-05 request: "جهة الدفع" (Paid To) shown for an Upsell too, same as a renewal
+  // payment already has. Null for every Upsell recorded before this field existed. See
+  // 20270240000000_upsell_new_client_payment_channel.sql.
+  payment_channel: RenewalPaymentChannel | null;
 }
 
 // upsell_service_options — 2026-12-03, see 20270217000000_upsell_service_catalog.sql. A small
