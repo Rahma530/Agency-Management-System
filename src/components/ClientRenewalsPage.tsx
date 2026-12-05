@@ -259,6 +259,23 @@ interface ClientRenewalsPageProps {
       added_other_service: string | null;
     }
   ) => Promise<void>;
+  // Edit/undo for Upsell and New Client — owner's 2026-12-05 request, open to any role that can
+  // reach this page (no ownership check; see 20270232000000_upsell_edit_delete_and_new_client_undo.sql
+  // for the server-side reasoning and its "still the client's current state" safety check).
+  onUpdateUpsellEvent: (
+    eventId: string,
+    patch: {
+      services: ServiceType[];
+      other_services: string[];
+      renewal_value: number;
+      added_service: ServiceType | null;
+      added_other_service: string | null;
+    }
+  ) => Promise<void>;
+  onDeleteUpsellEvent: (eventId: string) => Promise<void>;
+  // Clears am_renewal_registered_by only — does not delete the client. See the migration's header
+  // comment for why a New Client "Undo" can't safely mean deleting the whole client record.
+  onUndoClientRenewalRegistration: (clientId: string) => Promise<void>;
   onOpenNewClientEvent?: () => void;
   // Edit/delete for the two row types this page itself creates. Renewal events can only be
   // deleted as "undo the latest one" (see 20270213000000_am_renewal_crud.sql) — the RPC itself
@@ -346,6 +363,9 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   onSetEmployeeTarget,
   onSetOverallTarget,
   onRecordUpsell,
+  onUpdateUpsellEvent,
+  onDeleteUpsellEvent,
+  onUndoClientRenewalRegistration,
   onOpenNewClientEvent,
   onUpdateRenewalEvent,
   onDeleteRenewalEvent,
@@ -418,6 +438,15 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // existing badge/button, unchanged.
   const [detailsClientId, setDetailsClientId] = useState<string | null>(null);
   const [paymentHistoryClientId, setPaymentHistoryClientId] = useState<string | null>(null);
+  // Owner's 2026-12-05 request: inline Edit/Delete directly on the Upsell tab's own rows — only
+  // the New Renewal Value is editable here (which service was added/removed stays as recorded);
+  // editingUpsellId/upsellValueInput drive the inline edit row, upsellBusyId/upsellRowError track
+  // the in-flight save/delete per row, same pattern as PaymentHistoryPopover above.
+  const [editingUpsellId, setEditingUpsellId] = useState<string | null>(null);
+  const [upsellValueInput, setUpsellValueInput] = useState('');
+  const [upsellBusyId, setUpsellBusyId] = useState<string | null>(null);
+  const [upsellRowError, setUpsellRowError] = useState<{ id: string; message: string } | null>(null);
+  const [newClientUndoError, setNewClientUndoError] = useState<{ id: string; message: string } | null>(null);
   // Set alongside paymentHistoryClientId only when the row's own Edit button (not the Paid-column
   // link) opened the popover — owner's 2026-12-01 request: fix a wrongly-recorded renewal payment
   // (e.g. a wrong date/value) directly from the row's ACTIONS column, next to Record Payment,
@@ -1471,6 +1500,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <th className="p-3.5">Services</th>
                 <th className="p-3.5">Contract Value</th>
                 <th className="p-3.5">Registered By</th>
+                <th className="p-3.5">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -1484,12 +1514,35 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-stone-300 text-xs">{servicesLabel}</td>
                     <td className="p-3.5 text-stone-200 font-mono">{(client.contract_value ?? 0).toLocaleString()}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{registeredByUser?.name || client.am_renewal_registered_by}</td>
+                    <td className="p-3.5">
+                      <button
+                        onClick={async () => {
+                          if (!window.confirm(`Remove "${client.name}" from the New Client log? This only clears the "registered here" flag — it does NOT delete the client itself.`)) return;
+                          setNewClientUndoError(null);
+                          try {
+                            await onUndoClientRenewalRegistration(client.id);
+                          } catch (err) {
+                            setNewClientUndoError({
+                              id: client.id,
+                              message: err instanceof Error ? err.message : 'Could not undo this registration.',
+                            });
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50"
+                        title="Clears this client's 'registered via AM Renewal' flag only — does not delete the client"
+                      >
+                        Undo
+                      </button>
+                      {newClientUndoError?.id === client.id && (
+                        <p className="text-[11px] text-rose-400 mt-1">{newClientUndoError.message}</p>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
               {amRenewalNewClientEvents.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="p-6 text-center text-stone-500 text-xs">
+                  <td colSpan={6} className="p-6 text-center text-stone-500 text-xs">
                     No clients registered here yet.
                   </td>
                 </tr>
@@ -1514,6 +1567,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <th className="p-3.5">New Renewal Value</th>
                 <th className="p-3.5">Added Value</th>
                 <th className="p-3.5">Recorded By</th>
+                <th className="p-3.5">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -1525,6 +1579,78 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     ...event.services_added.map((s) => SERVICE_LABELS[s] || s),
                     ...event.other_services_added,
                   ].join(', ') || '—';
+                // Mirrors the server-side check in update_client_upsell_event/delete_client_upsell_event
+                // — only the client's CURRENT Upsell (nothing has renewed/upsold since) can be
+                // edited or deleted directly; an older one is greyed out instead of letting the
+                // user hit the RPC's rejection.
+                const isCurrent =
+                  !!client && (client.renewal_value ?? client.contract_value ?? null) === event.new_renewal_value;
+                const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
+                if (editingUpsellId === event.id) {
+                  return (
+                    <tr key={event.id} className="border-b border-stone-800/40 bg-black/20">
+                      <td className="p-3.5 font-bold text-stone-200">{client?.name || event.client_id}</td>
+                      <td className="p-3.5 text-stone-300 font-mono text-xs">{event.created_at.slice(0, 10)}</td>
+                      <td className="p-3.5 text-stone-300 text-xs">{addedLabel}</td>
+                      <td className="p-3.5">
+                        <input
+                          type="number"
+                          value={upsellValueInput}
+                          onChange={(e) => setUpsellValueInput(e.target.value)}
+                          className="w-28 px-2 py-1 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
+                        />
+                      </td>
+                      <td className="p-3.5 text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</td>
+                      <td className="p-3.5 text-stone-300 text-xs">{recordedByUser?.name || event.recorded_by}</td>
+                      <td className="p-3.5">
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => {
+                              setEditingUpsellId(null);
+                              setUpsellRowError(null);
+                            }}
+                            className="px-2 py-1 rounded-lg text-xs text-stone-300 bg-stone-800/60"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            disabled={upsellBusyId === event.id}
+                            onClick={async () => {
+                              const valueNum = Number(upsellValueInput);
+                              if (!upsellValueInput || Number.isNaN(valueNum) || valueNum <= 0) {
+                                setUpsellRowError({ id: event.id, message: 'Enter a positive renewal value.' });
+                                return;
+                              }
+                              setUpsellBusyId(event.id);
+                              setUpsellRowError(null);
+                              try {
+                                await onUpdateUpsellEvent(event.id, {
+                                  services: client ? getClientServices(client) : [],
+                                  other_services: client ? getClientCustomServices(client) : [],
+                                  renewal_value: valueNum,
+                                  added_service: (event.services_added[0] as ServiceType) ?? null,
+                                  added_other_service: event.other_services_added[0] ?? null,
+                                });
+                                setEditingUpsellId(null);
+                              } catch (err) {
+                                setUpsellRowError({
+                                  id: event.id,
+                                  message: err instanceof Error ? err.message : 'Could not save this Upsell.',
+                                });
+                              } finally {
+                                setUpsellBusyId(null);
+                              }
+                            }}
+                            className="px-2 py-1 rounded-lg text-xs font-bold text-white bg-purple-700 hover:bg-purple-600 disabled:opacity-50"
+                          >
+                            Save
+                          </button>
+                        </div>
+                        {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
+                      </td>
+                    </tr>
+                  );
+                }
                 return (
                   <tr key={event.id} className="border-b border-stone-800/40 hover:bg-stone-800/20 transition-colors">
                     <td className="p-3.5 font-bold text-stone-200">{client?.name || event.client_id}</td>
@@ -1533,12 +1659,54 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-stone-200 font-mono">{event.new_renewal_value.toLocaleString()}</td>
                     <td className="p-3.5 text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{recordedByUser?.name || event.recorded_by}</td>
+                    <td className="p-3.5">
+                      {isCurrent ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => {
+                              setEditingUpsellId(event.id);
+                              setUpsellValueInput(String(event.new_renewal_value));
+                              setUpsellRowError(null);
+                            }}
+                            className="px-2 py-1 rounded-lg text-xs text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            disabled={upsellBusyId === event.id}
+                            onClick={async () => {
+                              if (!window.confirm(`Delete this Upsell (+${event.added_value.toLocaleString()}) for "${client?.name || event.client_id}"? This cannot be undone.`)) return;
+                              setUpsellBusyId(event.id);
+                              setUpsellRowError(null);
+                              try {
+                                await onDeleteUpsellEvent(event.id);
+                              } catch (err) {
+                                setUpsellRowError({
+                                  id: event.id,
+                                  message: err instanceof Error ? err.message : 'Could not delete this Upsell.',
+                                });
+                              } finally {
+                                setUpsellBusyId(null);
+                              }
+                            }}
+                            className="px-2 py-1 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-stone-500" title="A later renewal or Upsell has already happened for this client — this one can no longer be edited or deleted directly.">
+                          Locked
+                        </span>
+                      )}
+                      {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
+                    </td>
                   </tr>
                 );
               })}
               {amRenewalUpsellEvents.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="p-6 text-center text-stone-500 text-xs">
+                  <td colSpan={7} className="p-6 text-center text-stone-500 text-xs">
                     No Upsells recorded yet.
                   </td>
                 </tr>

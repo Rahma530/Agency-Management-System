@@ -8446,6 +8446,109 @@ export default function App() {
     showNotification('Upsell recorded.');
   };
 
+  // Owner's 2026-12-05 request: edit/undo an Upsell, open to anyone who can see this page (no
+  // ownership check — see 20270232000000_upsell_edit_delete_and_new_client_undo.sql for why).
+  // The RPC itself rejects the edit/delete if a later renewal or Upsell has already moved the
+  // client's value on, so this can surface as a thrown error the caller should show the user.
+  const handleUpdateClientUpsellEvent = async (
+    eventId: string,
+    patch: {
+      services: ServiceType[];
+      other_services: string[];
+      renewal_value: number;
+      added_service: ServiceType | null;
+      added_other_service: string | null;
+    }
+  ) => {
+    if (!supabaseActive) {
+      showNotification('Editing an Upsell requires a connected Supabase backend.', 'info');
+      return;
+    }
+    const { data, error } = await supabase.rpc('update_client_upsell_event', {
+      p_event_id: eventId,
+      p_services: patch.services,
+      p_other_services: patch.other_services,
+      p_added_service: patch.added_service,
+      p_added_other_service: patch.added_other_service,
+      p_new_renewal_value: patch.renewal_value,
+    });
+    if (error) {
+      console.error('update_client_upsell_event error:', error);
+      throw error;
+    }
+    const result = data as { added_value?: number } | null;
+    const event = clientUpsellEvents.find((e) => e.id === eventId);
+    if (event) {
+      setClients((prev) =>
+        prev.map((c) =>
+          c.id === event.client_id
+            ? { ...c, services: patch.services, other_services: patch.other_services, renewal_value: patch.renewal_value, contract_value: patch.renewal_value }
+            : c
+        )
+      );
+      setClientUpsellEvents((prev) =>
+        prev.map((e) =>
+          e.id === eventId
+            ? {
+                ...e,
+                services_added: patch.added_service ? [patch.added_service] : [],
+                other_services_added: patch.added_other_service ? [patch.added_other_service] : [],
+                new_renewal_value: patch.renewal_value,
+                added_value: result?.added_value ?? e.added_value,
+              }
+            : e
+        )
+      );
+    }
+    showNotification('Upsell updated.');
+  };
+
+  const handleDeleteClientUpsellEvent = async (eventId: string) => {
+    if (!supabaseActive) {
+      showNotification('Deleting an Upsell requires a connected Supabase backend.', 'info');
+      return;
+    }
+    const event = clientUpsellEvents.find((e) => e.id === eventId);
+    const { error } = await supabase.rpc('delete_client_upsell_event', { p_event_id: eventId });
+    if (error) {
+      console.error('delete_client_upsell_event error:', error);
+      throw error;
+    }
+    if (event) {
+      setClients((prev) =>
+        prev.map((c) =>
+          c.id === event.client_id
+            ? {
+                ...c,
+                renewal_value: event.previous_renewal_value,
+                contract_value: event.previous_renewal_value ?? c.contract_value,
+                services: c.services?.filter((s) => !(event.services_added || []).includes(s)),
+                other_services: c.other_services?.filter((s) => !(event.other_services_added || []).includes(s)),
+              }
+            : c
+        )
+      );
+    }
+    setClientUpsellEvents((prev) => prev.filter((e) => e.id !== eventId));
+    showNotification('Upsell deleted.');
+  };
+
+  // New Client tab "Undo" (owner's 2026-12-05 request) — clears am_renewal_registered_by only;
+  // never deletes the client itself. See the migration's header comment for the full reasoning.
+  const handleUndoClientRenewalRegistration = async (clientId: string) => {
+    if (!supabaseActive) {
+      showNotification('Undoing this requires a connected Supabase backend.', 'info');
+      return;
+    }
+    const { error } = await supabase.rpc('undo_client_renewal_registration', { p_client_id: clientId });
+    if (error) {
+      console.error('undo_client_renewal_registration error:', error);
+      throw error;
+    }
+    setClients((prev) => prev.map((c) => (c.id === clientId ? { ...c, am_renewal_registered_by: null } : c)));
+    showNotification('Removed from the New Client log.');
+  };
+
   // upsell_service_options (2026-12-03) — lets the Upsell "Add Service" dropdown offer labels
   // beyond ServiceType (e.g. "Moderation") without a code change: any renewal-tab role (incl.
   // am_agent) can add a catalog row from the UI itself, only executive/head_of_technical/
@@ -10349,6 +10452,9 @@ export default function App() {
                   onSetEmployeeTarget={handleSetRenewalEmployeeTarget}
                   onSetOverallTarget={handleSetRenewalOverallTarget}
                   onRecordUpsell={handleRecordRenewalUpsell}
+                  onUpdateUpsellEvent={handleUpdateClientUpsellEvent}
+                  onDeleteUpsellEvent={handleDeleteClientUpsellEvent}
+                  onUndoClientRenewalRegistration={handleUndoClientRenewalRegistration}
                   onUpdateRenewalEvent={handleUpdateClientRenewalEvent}
                   onDeleteRenewalEvent={handleDeleteClientRenewalEvent}
                   onUpdateRenewalPayment={handleUpdateClientRenewalPayment}
