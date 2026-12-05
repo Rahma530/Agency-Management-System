@@ -3156,7 +3156,9 @@ const PaymentHistoryPopover: React.FC<{
   const [editingId, setEditingId] = useState<string | null>(initialPayment ? initialPayment.id : null);
   const [valueInput, setValueInput] = useState(initialPayment ? String(initialPayment.renewal_value) : '');
   const [paidInput, setPaidInput] = useState(initialPayment ? String(initialPayment.amount_paid) : '');
-  const [channelInput, setChannelInput] = useState<RenewalPaymentChannel>(initialPayment?.payment_channel ?? 'kesra');
+  // Owner's 2026-12-05 request: default "Paid To" is Mahdy, not Kesra, wherever nothing's
+  // recorded yet to prefill from.
+  const [channelInput, setChannelInput] = useState<RenewalPaymentChannel>(initialPayment?.payment_channel ?? 'mahdy');
   const [durationInput, setDurationInput] = useState<1 | 3 | 6 | 12>(initialPayment?.renewal_duration_months ?? 1);
   // Owner's 2026-12-03 request: Edit here must also let the AM replace a wrong/missing transfer
   // screenshot or contract — both optional (leaving them blank on Save keeps whatever is already
@@ -3696,7 +3698,8 @@ const RecordPaymentPopover: React.FC<{
     client.contract_value != null ? String(client.contract_value) : client.renewal_value != null ? String(client.renewal_value) : ''
   );
   const [amountPaid, setAmountPaid] = useState('');
-  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('kesra');
+  // Owner's 2026-12-05 request: default "Paid To" is Mahdy, not Kesra.
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('mahdy');
   const [duration, setDuration] = useState<1 | 3 | 6 | 12>(1);
   // Next renewal date is deliberately left blank — never pre-filled/auto-calculated (owner's
   // explicit decision: the real date can slip from what duration-math would predict).
@@ -3906,7 +3909,8 @@ const AddInstallmentPopover: React.FC<{
   onSubmit: (input: { amountPaid: number; paymentChannel: RenewalPaymentChannel; transferScreenshot: File }) => Promise<void>;
 }> = ({ client, anchor, onClose, onSubmit }) => {
   const [amountPaid, setAmountPaid] = useState('');
-  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('masry');
+  // Owner's 2026-12-05 request: default "Paid To" is Mahdy everywhere, for consistency.
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('mahdy');
   const [screenshot, setScreenshot] = useState<File | null>(null);
   const screenshotPreviewUrl = useMemo(() => (screenshot ? URL.createObjectURL(screenshot) : ''), [screenshot]);
   useEffect(() => {
@@ -4027,7 +4031,8 @@ const UpsellPopover: React.FC<{
   const [newRenewalValue, setNewRenewalValue] = useState(
     client.renewal_value != null ? String(client.renewal_value) : client.contract_value != null ? String(client.contract_value) : ''
   );
-  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel | ''>('');
+  // Owner's 2026-12-05 request: default "Paid To" is Mahdy everywhere, for consistency.
+  const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('mahdy');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState('');
   // Add-new-catalog-option mini-form — open to every role that reaches this popover (am_agent
@@ -4051,10 +4056,6 @@ const UpsellPopover: React.FC<{
     const renewalValueNum = Number(newRenewalValue);
     if (!newRenewalValue || Number.isNaN(renewalValueNum) || renewalValueNum <= 0) {
       setError('Enter the new renewal value.');
-      return;
-    }
-    if (!paymentChannel) {
-      setError('Select the payment channel ("Paid To") for this Upsell.');
       return;
     }
     setError('');
@@ -4084,7 +4085,7 @@ const UpsellPopover: React.FC<{
         renewal_value: renewalValueNum,
         added_service: newCoreService,
         added_other_service: newOtherService,
-        payment_channel: paymentChannel || null,
+        payment_channel: paymentChannel,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong while recording this upsell.');
@@ -4207,7 +4208,6 @@ const UpsellPopover: React.FC<{
             onChange={(e) => setPaymentChannel(e.target.value as RenewalPaymentChannel)}
             className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
           >
-            <option value="">Select...</option>
             {PAYMENT_CHANNEL_OPTIONS.map((c) => (
               <option key={c} value={c}>
                 {PAYMENT_CHANNEL_LABELS[c]}
