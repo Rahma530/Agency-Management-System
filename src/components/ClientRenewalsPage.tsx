@@ -374,6 +374,15 @@ interface ClientRenewalsPageProps {
   // server-side by set_service_team_size's own role check.
   serviceTeamSizes: ServiceTeamSizeRecord[];
   onSetServiceTeamSize: (serviceType: ServiceType, headcount: number) => Promise<void>;
+  // Owner's 2026-12-05 request: a client registered via "New Client" before
+  // am_renewal_registration_payment_channel existed (or where it was skipped/mis-picked) needs a
+  // way to go back and set/correct it. Reuses the same general "Edit Client" RPC/permission model
+  // EditClientModal already uses (App.tsx's handleUpdateClientDetails →
+  // update_client_details(), whose allow-list now includes this field — see
+  // 20270243000000_update_client_details_add_payment_channel.sql) rather than a new dedicated
+  // RPC. Optional only so existing call sites/tests that don't pass it still compile; the New
+  // Client tab's Edit control simply doesn't render without it.
+  onUpdateClientDetails?: (clientId: string, patch: Record<string, unknown>) => Promise<void>;
 }
 
 // Owner's 2026-12-05 clarification: the company's actual "month", for renewal targets, is a fixed,
@@ -440,6 +449,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   onDeleteUpsellServiceOption,
   serviceTeamSizes,
   onSetServiceTeamSize,
+  onUpdateClientDetails,
 }) => {
   const isManagement = currentUser.role === 'executive' || currentUser.role === 'head_of_technical';
   const isTeamLead = currentUser.role === 'am_team_lead';
@@ -524,6 +534,15 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const [upsellBusyId, setUpsellBusyId] = useState<string | null>(null);
   const [upsellRowError, setUpsellRowError] = useState<{ id: string; message: string } | null>(null);
   const [newClientUndoError, setNewClientUndoError] = useState<{ id: string; message: string } | null>(null);
+  // Owner's 2026-12-05 request: a client registered via "New Client" before
+  // am_renewal_registration_payment_channel existed (or where it was skipped/mis-picked) needs a
+  // way to go back and set/correct it — inline Edit on this tab, same shape as Upsell's own
+  // Paid-To inline edit above, but saved via onUpdateClientDetails (the general Edit-Client RPC)
+  // rather than a dedicated RPC, since this is just one ordinary field on `clients`.
+  const [editingNewClientPaymentChannelId, setEditingNewClientPaymentChannelId] = useState<string | null>(null);
+  const [newClientPaymentChannelInput, setNewClientPaymentChannelInput] = useState<RenewalPaymentChannel | ''>('');
+  const [newClientPaymentChannelBusyId, setNewClientPaymentChannelBusyId] = useState<string | null>(null);
+  const [newClientPaymentChannelError, setNewClientPaymentChannelError] = useState<{ id: string; message: string } | null>(null);
   // Set alongside paymentHistoryClientId only when the row's own Edit button (not the Paid-column
   // link) opened the popover — owner's 2026-12-01 request: fix a wrongly-recorded renewal payment
   // (e.g. a wrong date/value) directly from the row's ACTIONS column, next to Record Payment,
@@ -780,6 +799,29 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       setUpsellRowError({ id: event.id, message: err instanceof Error ? err.message : 'Could not save this Upsell.' });
     } finally {
       setUpsellBusyId(null);
+    }
+  };
+
+  const saveNewClientPaymentChannel = async (client: ClientRecord) => {
+    if (!onUpdateClientDetails) return;
+    if (!newClientPaymentChannelInput) {
+      setNewClientPaymentChannelError({ id: client.id, message: 'Pick a payment channel.' });
+      return;
+    }
+    setNewClientPaymentChannelBusyId(client.id);
+    setNewClientPaymentChannelError(null);
+    try {
+      await onUpdateClientDetails(client.id, {
+        am_renewal_registration_payment_channel: newClientPaymentChannelInput,
+      });
+      setEditingNewClientPaymentChannelId(null);
+    } catch (err) {
+      setNewClientPaymentChannelError({
+        id: client.id,
+        message: err instanceof Error ? err.message : 'Could not save the payment channel.',
+      });
+    } finally {
+      setNewClientPaymentChannelBusyId(null);
     }
   };
 
@@ -1732,6 +1774,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <th className="p-3.5">Date Registered</th>
                 <th className="p-3.5">Services</th>
                 <th className="p-3.5">Contract Value</th>
+                <th className="p-3.5">Paid To</th>
                 <th className="p-3.5">Registered By</th>
                 <th className="p-3.5">Actions</th>
               </tr>
@@ -1740,6 +1783,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               {amRenewalNewClientEvents.map((client) => {
                 const registeredByUser = users.find((u) => u.id === client.am_renewal_registered_by);
                 const servicesLabel = getClientServices(client).map((s) => SERVICE_LABELS[s] || s).join(', ') || '—';
+                const isEditingPaymentChannel = editingNewClientPaymentChannelId === client.id;
                 return (
                   <tr key={client.id} className="border-b border-stone-800/40 hover:bg-stone-800/20 transition-colors">
                     <td className="p-3.5 font-bold text-stone-200">
@@ -1760,6 +1804,63 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{(client.created_at || '').slice(0, 10)}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{servicesLabel}</td>
                     <td className="p-3.5 text-stone-200 font-mono">{(client.contract_value ?? 0).toLocaleString()}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">
+                      {isEditingPaymentChannel ? (
+                        <div className="flex flex-col gap-1">
+                          <select
+                            value={newClientPaymentChannelInput}
+                            onChange={(e) => setNewClientPaymentChannelInput(e.target.value as RenewalPaymentChannel | '')}
+                            className="bg-stone-800 border border-stone-700 rounded-lg px-2 py-1 text-xs text-stone-200"
+                          >
+                            <option value="">Select...</option>
+                            {PAYMENT_CHANNEL_OPTIONS.map((opt) => (
+                              <option key={opt} value={opt}>{PAYMENT_CHANNEL_LABELS[opt]}</option>
+                            ))}
+                          </select>
+                          <div className="flex gap-1.5">
+                            <button
+                              onClick={() => saveNewClientPaymentChannel(client)}
+                              disabled={newClientPaymentChannelBusyId === client.id}
+                              className="px-2 py-1 rounded-lg text-xs text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50"
+                            >
+                              Save
+                            </button>
+                            <button
+                              onClick={() => {
+                                setEditingNewClientPaymentChannelId(null);
+                                setNewClientPaymentChannelError(null);
+                              }}
+                              className="px-2 py-1 rounded-lg text-xs text-stone-400 bg-stone-800/60 hover:bg-stone-700/60"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          {newClientPaymentChannelError?.id === client.id && (
+                            <p className="text-[11px] text-rose-400">{newClientPaymentChannelError.message}</p>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <span>
+                            {client.am_renewal_registration_payment_channel
+                              ? PAYMENT_CHANNEL_LABELS[client.am_renewal_registration_payment_channel]
+                              : 'Not recorded'}
+                          </span>
+                          {onUpdateClientDetails && (
+                            <button
+                              onClick={() => {
+                                setEditingNewClientPaymentChannelId(client.id);
+                                setNewClientPaymentChannelInput(client.am_renewal_registration_payment_channel ?? '');
+                                setNewClientPaymentChannelError(null);
+                              }}
+                              className="text-[11px] text-purple-300 hover:text-purple-200 underline decoration-dotted underline-offset-2"
+                            >
+                              Edit
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
                     <td className="p-3.5 text-stone-300 text-xs">{registeredByUser?.name || client.am_renewal_registered_by}</td>
                     <td className="p-3.5">
                       <button
@@ -1789,7 +1890,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
               })}
               {amRenewalNewClientEvents.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="p-6 text-center text-stone-500 text-xs">
+                  <td colSpan={7} className="p-6 text-center text-stone-500 text-xs">
                     No clients registered here yet.
                   </td>
                 </tr>
@@ -1806,6 +1907,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           {amRenewalNewClientEvents.map((client) => {
             const registeredByUser = users.find((u) => u.id === client.am_renewal_registered_by);
             const servicesLabel = getClientServices(client).map((s) => SERVICE_LABELS[s] || s).join(', ') || '—';
+            const isEditingPaymentChannel = editingNewClientPaymentChannelId === client.id;
             return (
               <div key={client.id} className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-3.5 space-y-2.5">
                 <button
@@ -1830,6 +1932,64 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                   <div className="col-span-2">
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Services</div>
                     <div className="text-stone-300">{servicesLabel}</div>
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Paid To</div>
+                    {isEditingPaymentChannel ? (
+                      <div className="flex flex-col gap-1 mt-1">
+                        <select
+                          value={newClientPaymentChannelInput}
+                          onChange={(e) => setNewClientPaymentChannelInput(e.target.value as RenewalPaymentChannel | '')}
+                          className="bg-stone-800 border border-stone-700 rounded-lg px-2 py-1 text-xs text-stone-200"
+                        >
+                          <option value="">Select...</option>
+                          {PAYMENT_CHANNEL_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>{PAYMENT_CHANNEL_LABELS[opt]}</option>
+                          ))}
+                        </select>
+                        <div className="flex gap-1.5">
+                          <button
+                            onClick={() => saveNewClientPaymentChannel(client)}
+                            disabled={newClientPaymentChannelBusyId === client.id}
+                            className="px-2.5 py-1 rounded-lg text-xs text-emerald-300 bg-emerald-950/40 hover:bg-emerald-900/50 disabled:opacity-50"
+                          >
+                            Save
+                          </button>
+                          <button
+                            onClick={() => {
+                              setEditingNewClientPaymentChannelId(null);
+                              setNewClientPaymentChannelError(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-xs text-stone-400 bg-stone-800/60 hover:bg-stone-700/60"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {newClientPaymentChannelError?.id === client.id && (
+                          <p className="text-[11px] text-rose-400">{newClientPaymentChannelError.message}</p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-stone-300">
+                          {client.am_renewal_registration_payment_channel
+                            ? PAYMENT_CHANNEL_LABELS[client.am_renewal_registration_payment_channel]
+                            : 'Not recorded'}
+                        </span>
+                        {onUpdateClientDetails && (
+                          <button
+                            onClick={() => {
+                              setEditingNewClientPaymentChannelId(client.id);
+                              setNewClientPaymentChannelInput(client.am_renewal_registration_payment_channel ?? '');
+                              setNewClientPaymentChannelError(null);
+                            }}
+                            className="text-[11px] text-purple-300 hover:text-purple-200 underline decoration-dotted underline-offset-2"
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="col-span-2">
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Registered By</div>

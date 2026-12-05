@@ -10475,6 +10475,7 @@ export default function App() {
                   onDeleteUpsellServiceOption={handleDeleteUpsellServiceOption}
                   serviceTeamSizes={serviceTeamSizes}
                   onSetServiceTeamSize={handleSetServiceTeamSize}
+                  onUpdateClientDetails={handleUpdateClientDetails}
                   onOpenNewClientEvent={
                     canRegisterClients
                       ? () => {
