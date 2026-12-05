@@ -72,7 +72,18 @@ const TEAM_SIZE_EDITABLE_SERVICES: ServiceType[] = [
 // existing-contract preview and Payment History's screenshot/contract previews, rather than
 // copy-pasting the same useEffect three times.
 const SIGNED_URL_TTL_SECONDS = 300;
-function useSignedUrls(bucket: string, paths: (string | null | undefined)[]): Record<string, string> {
+// Owner's 2026-12-05 report: clicking "Retry" on a broken preview still doesn't load the image OR
+// the contract — because the Retry button (added 2026-12-03) only ever appended a cache-busting
+// query param to the SAME already-signed URL. That's the wrong fix for the actual failure mode:
+// these are Supabase Storage signed URLs with a short TTL (SIGNED_URL_TTL_SECONDS, 5 minutes) that
+// are fetched ONCE when the popover/row first mounts and never refreshed — so once the AM has had
+// the page open longer than 5 minutes (extremely common for a dashboard), the signed token itself
+// has expired, and no amount of appending "&retry=1" to that same expired token fixes it; Storage
+// rejects the request the same way every time. The real fix is to call createSignedUrl AGAIN to
+// mint a genuinely fresh, valid URL — which is what actually changes on Retry now. Returns a
+// refresh(path) alongside the urls map so each InlineFilePreview's Retry button can re-sign just
+// its own path.
+function useSignedUrls(bucket: string, paths: (string | null | undefined)[]): [Record<string, string>, (path: string) => Promise<void>] {
   const [urls, setUrls] = useState<Record<string, string>>({});
   const key = paths.filter(Boolean).join(',');
   useEffect(() => {
@@ -89,14 +100,18 @@ function useSignedUrls(bucket: string, paths: (string | null | undefined)[]): Re
           return [p, data?.signedUrl || ''] as const;
         })
       );
-      if (!cancelled) setUrls(Object.fromEntries(entries));
+      if (!cancelled) setUrls((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
     })();
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bucket, key]);
-  return urls;
+  const refresh = async (path: string) => {
+    const { data } = await supabase.storage.from(bucket).createSignedUrl(path, SIGNED_URL_TTL_SECONDS);
+    setUrls((prev) => ({ ...prev, [path]: data?.signedUrl || '' }));
+  };
+  return [urls, refresh];
 }
 
 // A real inline preview, not just a "click to open elsewhere" link (owner's 2026-12-02 request
@@ -109,27 +124,58 @@ const InlineFilePreview: React.FC<{
   mimeType?: string;
   alt: string;
   size?: number;
-}> = ({ url, mimeType, alt, size = 64 }) => {
+  // Owner's 2026-12-05 fix: Retry now re-signs the URL (see useSignedUrls above) instead of just
+  // cache-busting the same expired one — this is what actually does that re-signing, for whichever
+  // storage path this preview is showing. Omitted for a local (not-yet-uploaded) file preview,
+  // which has nothing to re-sign.
+  onRetry?: () => Promise<void>;
+}> = ({ url, mimeType, alt, size = 64, onRetry }) => {
   const [expanded, setExpanded] = useState(false);
-  // Owner report (2026-12-05): transfer-screenshot/contract previews "always" show broken — the
-  // browser's native broken-image icon, meaning the <img> DID get a non-empty signed URL but the
-  // actual GET failed (expired/missing object), not the empty-url skeleton path below. Previously
-  // there was no way to tell those two apart from the owner's side, or to recover without reloading
-  // the whole page. Now: a failed <img> load flips to this same state, showing a clear message plus
-  // a one-click "Retry" that re-mounts the <img> with a cache-busted src, so a transient expired-URL
-  // case recovers in place; a load that fails again confirms the underlying file itself is the
-  // problem, not just a stale URL — exactly the distinction needed to know which fix is required.
+  // Owner report (2026-12-03, recurring 2026-12-05): transfer-screenshot/contract previews show
+  // broken — the browser's native broken-image icon, meaning the <img> DID get a non-empty signed
+  // URL but the actual GET failed. A failed <img> load flips to this state, showing a clear
+  // message plus "Retry", which calls onRetry (mint a genuinely fresh signed URL) rather than just
+  // re-requesting the same expired one.
   const [loadFailed, setLoadFailed] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
   const looksLikeImage = !mimeType || mimeType.startsWith('image/');
+  const handleRetry = async () => {
+    if (onRetry) {
+      setIsRetrying(true);
+      try {
+        await onRetry();
+      } finally {
+        setIsRetrying(false);
+      }
+    }
+    setLoadFailed(false);
+    setRetryToken((t) => t + 1);
+  };
   if (!url) {
     return <div className="w-full h-16 rounded-lg bg-stone-900/60 border border-stone-800 animate-pulse" />;
   }
   if (!looksLikeImage) {
     return (
-      <a href={url} target="_blank" rel="noreferrer" className="text-[11px] text-purple-300 underline hover:text-purple-200">
-        {alt} (open file)
-      </a>
+      <span className="inline-flex items-center gap-1.5">
+        <a href={url} target="_blank" rel="noreferrer" className="text-[11px] text-purple-300 underline hover:text-purple-200">
+          {alt} (open file)
+        </a>
+        {/* The link itself can't report a failed load the way <img onError> can — it opens in a
+            new tab, so a stale signed URL just shows an error there. This lets the AM mint a
+            fresh link in place without guessing whether the one above has expired. */}
+        {onRetry && (
+          <button
+            type="button"
+            disabled={isRetrying}
+            onClick={handleRetry}
+            title="Get a fresh link (in case this one has expired)"
+            className="text-[10px] text-stone-500 hover:text-purple-300 disabled:opacity-40"
+          >
+            {isRetrying ? '...' : '↻'}
+          </button>
+        )}
+      </span>
     );
   }
   if (loadFailed) {
@@ -141,13 +187,11 @@ const InlineFilePreview: React.FC<{
         <AlertTriangle className="w-3.5 h-3.5 text-red-400/80" />
         <button
           type="button"
-          onClick={() => {
-            setLoadFailed(false);
-            setRetryToken((t) => t + 1);
-          }}
-          className="text-[9px] text-red-300 underline hover:text-red-200 leading-none"
+          disabled={isRetrying}
+          onClick={handleRetry}
+          className="text-[9px] text-red-300 underline hover:text-red-200 leading-none disabled:opacity-50"
         >
-          Retry
+          {isRetrying ? '...' : 'Retry'}
         </button>
       </div>
     );
@@ -156,7 +200,7 @@ const InlineFilePreview: React.FC<{
     <>
       <img
         key={retryToken}
-        src={retryToken > 0 ? `${url}${url.includes('?') ? '&' : '?'}retry=${retryToken}` : url}
+        src={url}
         alt={alt}
         onClick={() => setExpanded(true)}
         onError={() => setLoadFailed(true)}
@@ -2013,7 +2057,22 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5">
                       <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${typeBadgeClass}`}>{row.type}</span>
                     </td>
-                    <td className="p-3.5 font-bold text-stone-200">{row.client.name}</td>
+                    <td className="p-3.5 font-bold text-stone-200">
+                      {/* Owner's 2026-12-05 request: same "full details" view as the Due tab's
+                          client-name click (every past renewal, contract, invoice, duration,
+                          date and payment method) — this feed just never had it wired up. */}
+                      <button
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                          setDetailsClientId(row.client.id);
+                        }}
+                        className="underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                        title="View this client's full renewal details: contract, invoices, duration, dates and payment method"
+                      >
+                        {row.client.name}
+                      </button>
+                    </td>
                     <td className="p-3.5 text-stone-300 font-mono text-xs">{row.date || '—'}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{row.detail}</td>
                     <td className="p-3.5 text-stone-200 font-mono">{row.value != null ? row.value.toLocaleString() : '—'}</td>
@@ -2048,7 +2107,16 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             return (
               <div key={row.key} className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg p-3.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="font-bold text-stone-200 text-sm">{row.client.name}</div>
+                  <button
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setPopoverAnchor({ x: rect.left, y: rect.bottom + 6 });
+                      setDetailsClientId(row.client.id);
+                    }}
+                    className="font-bold text-stone-200 text-sm underline decoration-dotted underline-offset-2 hover:text-purple-300 text-left"
+                  >
+                    {row.client.name}
+                  </button>
                   <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${typeBadgeClass}`}>{row.type}</span>
                 </div>
                 <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
@@ -2674,10 +2742,10 @@ const RenewalHistoryPopover: React.FC<{
   // empty does not.
   const [contractChoice, setContractChoice] = useState<'keep' | 'new'>(hasExistingContract ? 'keep' : 'new');
   const [newContract, setNewContract] = useState<File | null>(null);
-  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
+  const [contractUrls, refreshContractUrl] = useSignedUrls('client-contracts', [latestContract?.storage_path]);
   // Every event's already-attached screenshot (not just the one being edited) — so the plain,
   // non-editing row below can show it too, not only after clicking Edit.
-  const existingScreenshotUrls = useSignedUrls(
+  const [existingScreenshotUrls, refreshExistingScreenshotUrl] = useSignedUrls(
     'client-renewal-payments',
     events.map((e) => e.transfer_screenshot_path)
   );
@@ -2692,7 +2760,7 @@ const RenewalHistoryPopover: React.FC<{
           <FileSignature className="w-3.5 h-3.5 text-stone-400 shrink-0" />
           {latestContract ? (
             <>
-              <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={40} />
+              <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={40} onRetry={() => refreshContractUrl(latestContract.storage_path)} />
               <span className="text-stone-300 truncate">{latestContract.filename}</span>
             </>
           ) : (
@@ -2732,7 +2800,12 @@ const RenewalHistoryPopover: React.FC<{
                     Transfer Screenshot {event.transfer_screenshot_path ? '(already attached — pick a file to replace it)' : '(none on file yet)'}
                   </p>
                   {event.transfer_screenshot_path && !screenshot && (
-                    <InlineFilePreview url={existingScreenshotUrls[event.transfer_screenshot_path] || ''} alt="Transfer screenshot" size={64} />
+                    <InlineFilePreview
+                      url={existingScreenshotUrls[event.transfer_screenshot_path] || ''}
+                      alt="Transfer screenshot"
+                      size={64}
+                      onRetry={() => refreshExistingScreenshotUrl(event.transfer_screenshot_path as string)}
+                    />
                   )}
                   <input
                     type="file"
@@ -2769,7 +2842,7 @@ const RenewalHistoryPopover: React.FC<{
                   )}
                   {contractChoice === 'keep' && latestContract && (
                     <div className="mt-2 flex items-center gap-2">
-                      <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={48} />
+                      <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={48} onRetry={() => refreshContractUrl(latestContract.storage_path)} />
                       <span className="text-[11px] text-stone-400">{latestContract.filename}</span>
                     </div>
                   )}
@@ -2962,7 +3035,7 @@ const PaymentHistoryPopover: React.FC<{
   const hasExistingContract = !!latestContract;
   const [contractChoice, setContractChoice] = useState<'keep' | 'new'>(hasExistingContract ? 'keep' : 'new');
   const [newContract, setNewContract] = useState<File | null>(null);
-  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
+  const [contractUrls, refreshContractUrl] = useSignedUrls('client-contracts', [latestContract?.storage_path]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -2972,7 +3045,7 @@ const PaymentHistoryPopover: React.FC<{
   // payment) must show as an actual picture here, not just a filename/"open" link — same signed-
   // URL bucket (client-renewal-payments) handleRecordRenewalPayment already uploads both into.
   const previewPaths = sorted.flatMap((p) => [p.transfer_screenshot_path, p.new_contract_path].filter(Boolean) as string[]);
-  const previewUrls = useSignedUrls('client-renewal-payments', previewPaths);
+  const [previewUrls, refreshPreviewUrl] = useSignedUrls('client-renewal-payments', previewPaths);
 
   return (
     <AnchoredPopover anchor={anchor} width={380} title={`Payment History — ${client.name}`} onClose={onClose}>
@@ -3036,7 +3109,7 @@ const PaymentHistoryPopover: React.FC<{
                     Transfer Screenshot {payment.transfer_screenshot_path ? '(already attached — pick a file to replace it)' : '(none on file yet)'}
                   </p>
                   {payment.transfer_screenshot_path && !screenshot && (
-                    <InlineFilePreview url={previewUrls[payment.transfer_screenshot_path] || ''} alt="Transfer screenshot" size={64} />
+                    <InlineFilePreview url={previewUrls[payment.transfer_screenshot_path] || ''} alt="Transfer screenshot" size={64} onRetry={() => refreshPreviewUrl(payment.transfer_screenshot_path as string)} />
                   )}
                   <input
                     type="file"
@@ -3071,7 +3144,7 @@ const PaymentHistoryPopover: React.FC<{
                   )}
                   {contractChoice === 'keep' && latestContract && (
                     <div className="mt-2 flex items-center gap-2">
-                      <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={48} />
+                      <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={48} onRetry={() => refreshContractUrl(latestContract.storage_path)} />
                       <span className="text-[11px] text-stone-400">{latestContract.filename}</span>
                     </div>
                   )}
@@ -3155,12 +3228,12 @@ const PaymentHistoryPopover: React.FC<{
                   </span>
                   <div className="flex items-center gap-2 mt-1.5">
                     <div className="flex flex-col items-center gap-0.5">
-                      <InlineFilePreview url={previewUrls[payment.transfer_screenshot_path] || ''} alt="Transfer screenshot" size={56} />
+                      <InlineFilePreview url={previewUrls[payment.transfer_screenshot_path] || ''} alt="Transfer screenshot" size={56} onRetry={() => refreshPreviewUrl(payment.transfer_screenshot_path as string)} />
                       <span className="text-[9px] text-stone-500">Transfer</span>
                     </div>
                     {payment.new_contract_path && (
                       <div className="flex flex-col items-center gap-0.5">
-                        <InlineFilePreview url={previewUrls[payment.new_contract_path] || ''} alt="Contract" size={56} />
+                        <InlineFilePreview url={previewUrls[payment.new_contract_path] || ''} alt="Contract" size={56} onRetry={() => refreshPreviewUrl(payment.new_contract_path as string)} />
                         <span className="text-[9px] text-stone-500">Contract</span>
                       </div>
                     )}
@@ -3231,7 +3304,7 @@ const ClientRenewalDetailsPopover: React.FC<{
     () => existingContracts.slice().sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))[0] ?? null,
     [existingContracts]
   );
-  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
+  const [contractUrls, refreshContractUrl] = useSignedUrls('client-contracts', [latestContract?.storage_path]);
 
   type MergedRenewalEntry = {
     sequence: number;
@@ -3279,11 +3352,11 @@ const ClientRenewalDetailsPopover: React.FC<{
     return Array.from(bySequence.values()).sort((a, b) => b.sequence - a.sequence);
   }, [events, payments]);
 
-  const screenshotUrls = useSignedUrls(
+  const [screenshotUrls, refreshScreenshotUrl] = useSignedUrls(
     'client-renewal-payments',
     merged.map((m) => m.screenshotPath)
   );
-  const perEntryContractUrls = useSignedUrls(
+  const [perEntryContractUrls, refreshPerEntryContractUrl] = useSignedUrls(
     'client-renewal-payments',
     merged.map((m) => m.newContractPath)
   );
@@ -3308,7 +3381,7 @@ const ClientRenewalDetailsPopover: React.FC<{
             <td className="py-2 align-middle">
               {latestContract ? (
                 <div className="flex items-center gap-2 min-w-0">
-                  <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={32} />
+                  <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={32} onRetry={() => refreshContractUrl(latestContract.storage_path)} />
                   <span className="text-stone-300 truncate min-w-0">{latestContract.filename}</span>
                 </div>
               ) : (
@@ -3355,14 +3428,14 @@ const ClientRenewalDetailsPopover: React.FC<{
                     </td>
                     <td className="py-2 px-2.5">
                       {entry.screenshotPath ? (
-                        <InlineFilePreview url={screenshotUrls[entry.screenshotPath] || ''} alt="Transfer screenshot" size={36} />
+                        <InlineFilePreview url={screenshotUrls[entry.screenshotPath] || ''} alt="Transfer screenshot" size={36} onRetry={() => refreshScreenshotUrl(entry.screenshotPath as string)} />
                       ) : (
                         <span className="text-amber-400/80 text-[10px]">—</span>
                       )}
                     </td>
                     <td className="py-2 px-2.5">
                       {entry.newContractPath ? (
-                        <InlineFilePreview url={perEntryContractUrls[entry.newContractPath] || ''} alt="Contract uploaded with this renewal" size={36} />
+                        <InlineFilePreview url={perEntryContractUrls[entry.newContractPath] || ''} alt="Contract uploaded with this renewal" size={36} onRetry={() => refreshPerEntryContractUrl(entry.newContractPath as string)} />
                       ) : (
                         <span className="text-stone-600 text-[10px]">—</span>
                       )}
@@ -3401,7 +3474,7 @@ const RecordPaymentPopover: React.FC<{
     [existingContracts]
   );
   const hasExistingContract = !!latestContract;
-  const contractUrls = useSignedUrls('client-contracts', [latestContract?.storage_path]);
+  const [contractUrls, refreshContractUrl] = useSignedUrls('client-contracts', [latestContract?.storage_path]);
   // Pre-fill from the client's own contract_value first (the figure kept accurate via Edit
   // Client, not touched by this flow) rather than the last renewal_value — owner's 2026-12-01
   // request: renewal_value gets overwritten with whatever an AM typed at the last renewal, so
@@ -3578,7 +3651,7 @@ const RecordPaymentPopover: React.FC<{
           )}
           {contractChoice === 'keep' && latestContract && (
             <div className="mt-2 flex items-center gap-2">
-              <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={56} />
+              <InlineFilePreview url={contractUrls[latestContract.storage_path] || ''} mimeType={latestContract.mime_type} alt={latestContract.filename} size={56} onRetry={() => refreshContractUrl(latestContract.storage_path)} />
               <span className="text-[11px] text-stone-400">{latestContract.filename}</span>
             </div>
           )}
