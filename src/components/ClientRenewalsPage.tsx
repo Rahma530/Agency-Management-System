@@ -406,7 +406,17 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // month purely as a convenient default, never re-derived after that.
   const [dueDateFrom, setDueDateFrom] = useState(firstDayOfThisMonth());
   const [dueDateTo, setDueDateTo] = useState(lastDayOfThisMonth());
-  const [activeSubTab, setActiveSubTab] = useState<'achievements' | 'due' | 'new_client' | 'upsell' | 'performance'>('due');
+  // Owner's 2026-12-05 request: split what used to be one "Achievements" tab into two. The tab
+  // button labeled "Renewal" below still uses the 'achievements' state value internally (zero
+  // changes to achievedClients/pagedAchievedClients/paidForCycle/pagination — all of that logic
+  // keyed off this exact string and is left completely alone) — it's just the pure cycle-renewal
+  // confirmation list the old "Achievements" tab always was. 'all_achievements' is a NEW tab: a
+  // combined feed merging Renewal + Upsell + New Client events together, each tagged by type and
+  // showing who performed it, per her explicit request that Achievements become comprehensive
+  // rather than renewal-only.
+  const [activeSubTab, setActiveSubTab] = useState<
+    'achievements' | 'all_achievements' | 'due' | 'new_client' | 'upsell' | 'performance'
+  >('due');
   // Owner's 2026-12-04 report: Achievements got noticeably slower than every other tab, to the
   // point of out-loading even the historically-heaviest Task Board page. Root cause: unlike Due
   // (naturally bounded by renewal_date) or Upsell/New Client (their own event logs), Achievements
@@ -750,6 +760,66 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     [achievedClients, clampedAchievementsPage]
   );
   const rows = activeSubTab === 'due' ? dueClients : activeSubTab === 'achievements' ? pagedAchievedClients : [];
+
+  // Owner's 2026-12-05 request: "Achievements" (the new combined feed, distinct from the pure
+  // "Renewal" tab above) merges Renewal + Upsell + New Client into ONE list, each row tagged by
+  // type, newest first, each showing who did it — same recordedByLabel/registeredByUser pattern
+  // every other tab already uses. achievedClients (unpaged) is used here, not pagedAchievedClients
+  // — this feed has its own date, newest-first ordering across all three types, not the
+  // Achievements-tab-specific pagination.
+  type CombinedAchievementRow = {
+    key: string;
+    type: 'Renewal' | 'Upsell' | 'New Client';
+    date: string;
+    client: ClientRecord;
+    detail: string;
+    value: number | null;
+    recordedByUserId: string | null;
+  };
+  const combinedAchievementRows = useMemo((): CombinedAchievementRow[] => {
+    const renewalRows: CombinedAchievementRow[] = achievedClients.map((client) => {
+      const seq = latestConfirmedSequence(client);
+      const payments = (paymentsByClientId.get(client.id) || []).filter((p) => p.renewal_sequence === seq);
+      const latestPayment = payments.slice().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      const latestEvent = (clientRenewalEventsByClientId[client.id] || [])
+        .filter((e) => e.renewal_sequence === seq)
+        .slice()
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      return {
+        key: `renewal-${client.id}-${seq}`,
+        type: 'Renewal',
+        date: (latestPayment?.payment_date || latestEvent?.actual_renewal_date || client.renewal_date || '').slice(0, 10),
+        client,
+        detail: `Renewal #${seq}`,
+        value: effectiveRenewalValue(client),
+        recordedByUserId: latestPayment?.recorded_by ?? latestEvent?.recorded_by ?? null,
+      };
+    });
+    const upsellRows: CombinedAchievementRow[] = amRenewalUpsellEvents.map((event) => {
+      const client = clients.find((c) => c.id === event.client_id);
+      const addedLabel =
+        [...event.services_added.map((s) => SERVICE_LABELS[s] || s), ...event.other_services_added].join(', ') || '—';
+      return {
+        key: `upsell-${event.id}`,
+        type: 'Upsell',
+        date: event.created_at.slice(0, 10),
+        client: client || ({ id: event.client_id, name: event.client_id } as ClientRecord),
+        detail: addedLabel,
+        value: event.added_value,
+        recordedByUserId: event.recorded_by,
+      };
+    });
+    const newClientRows: CombinedAchievementRow[] = amRenewalNewClientEvents.map((client) => ({
+      key: `new_client-${client.id}`,
+      type: 'New Client',
+      date: (client.created_at || '').slice(0, 10),
+      client,
+      detail: getClientServices(client).map((s) => SERVICE_LABELS[s] || s).join(', ') || '—',
+      value: client.contract_value ?? null,
+      recordedByUserId: client.am_renewal_registered_by ?? null,
+    }));
+    return [...renewalRows, ...upsellRows, ...newClientRows].sort((a, b) => b.date.localeCompare(a.date));
+  }, [achievedClients, amRenewalUpsellEvents, amRenewalNewClientEvents, clients, paymentsByClientId, clientRenewalEventsByClientId]);
 
   // Service filter stats: of every AM-Renewal client this viewer can see, how many currently
   // carry the selected service (whether they started with it or an Upsell event added it) —
@@ -1171,8 +1241,18 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               activeSubTab === 'achievements' ? 'bg-purple-600 text-white shadow-sm' : 'text-stone-400 hover:text-stone-200'
             }`}
+            title="Confirmed renewal cycles only — same list the old Achievements tab showed"
           >
-            Achievements ({achievedClients.length})
+            Renewal ({achievedClients.length})
+          </button>
+          <button
+            onClick={() => setActiveSubTab('all_achievements')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              activeSubTab === 'all_achievements' ? 'bg-purple-600 text-white shadow-sm' : 'text-stone-400 hover:text-stone-200'
+            }`}
+            title="Every event together: renewals, Upsells and new clients registered here"
+          >
+            Achievements ({achievedClients.length + amRenewalUpsellEvents.length + amRenewalNewClientEvents.length})
           </button>
           <button
             onClick={() => setActiveSubTab('due')}
@@ -1708,6 +1788,57 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                 <tr>
                   <td colSpan={7} className="p-6 text-center text-stone-500 text-xs">
                     No Upsells recorded yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Achievements — the NEW combined feed (owner's 2026-12-05 request): Renewal + Upsell +
+          New Client together, each row tagged by type and showing who did it. The pure
+          cycle-renewal list (the old "Achievements" tab) lives on under the "Renewal" button
+          above, completely unchanged — this is purely additive. */}
+      {activeSubTab === 'all_achievements' && (
+        <div className="rounded-2xl border border-stone-800/60 bg-stone-900/60 shadow-lg overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-[11px] uppercase tracking-wider text-stone-400 border-b border-stone-800/60 bg-stone-900/40">
+                <th className="p-3.5">Type</th>
+                <th className="p-3.5">Client</th>
+                <th className="p-3.5">Date</th>
+                <th className="p-3.5">Detail</th>
+                <th className="p-3.5">Value</th>
+                <th className="p-3.5">Recorded By</th>
+              </tr>
+            </thead>
+            <tbody>
+              {combinedAchievementRows.map((row) => {
+                const recordedByUser = row.recordedByUserId ? users.find((u) => u.id === row.recordedByUserId) : null;
+                const typeBadgeClass =
+                  row.type === 'Renewal'
+                    ? 'bg-emerald-700/60 text-emerald-200'
+                    : row.type === 'Upsell'
+                      ? 'bg-amber-700/60 text-amber-200'
+                      : 'bg-purple-700/60 text-purple-200';
+                return (
+                  <tr key={row.key} className="border-b border-stone-800/40 hover:bg-stone-800/20 transition-colors">
+                    <td className="p-3.5">
+                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${typeBadgeClass}`}>{row.type}</span>
+                    </td>
+                    <td className="p-3.5 font-bold text-stone-200">{row.client.name}</td>
+                    <td className="p-3.5 text-stone-300 font-mono text-xs">{row.date || '—'}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">{row.detail}</td>
+                    <td className="p-3.5 text-stone-200 font-mono">{row.value != null ? row.value.toLocaleString() : '—'}</td>
+                    <td className="p-3.5 text-stone-300 text-xs">{recordedByUser?.name || row.recordedByUserId || '—'}</td>
+                  </tr>
+                );
+              })}
+              {combinedAchievementRows.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-stone-500 text-xs">
+                    No events in this range yet.
                   </td>
                 </tr>
               )}
