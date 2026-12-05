@@ -8449,12 +8449,14 @@ export default function App() {
   // ownership check — see 20270232000000_upsell_edit_delete_and_new_client_undo.sql for why).
   // Owner's 2026-12-05 decision (the decisive one): an Upsell edit NEVER touches the client's
   // actual services or contract/renewal value any more — only the AM/Management changes those,
-  // deliberately, through Edit Client. This correction (20270237000000) retires the whole
-  // "applied_to_client" cycle-sync-to-clients mechanism from 20270235000000 — Edit now only ever
-  // corrects THIS Upsell's own recorded figures (and, so the chain stays self-consistent, the
-  // other Upsells still inside the same cycle that were chained off it), never `clients` itself.
-  // Available on every Upsell, always — never "Locked". The patch's services/added_service
-  // fields are still sent (kept for the RPC's existing signature) but are ignored server-side.
+  // deliberately, through Edit Client (20270237000000 retired the whole "applied_to_client"
+  // cycle-sync-to-clients mechanism from 20270235000000). Her immediate follow-up went further:
+  // an edit must touch ONLY this Upsell's own row — never cascade onto any other Upsell recorded
+  // before or after it either (20270238000000_upsell_edit_single_record_only.sql). If a later
+  // Upsell's own numbers need correcting as a result, that's a second, separate, deliberate edit
+  // a human makes on that record directly, not something this RPC does automatically. Available
+  // on every Upsell, always — never "Locked". The patch's services/added_service fields are
+  // still sent (kept for the RPC's existing signature) but are ignored server-side.
   const handleUpdateClientUpsellEvent = async (
     eventId: string,
     patch: {
@@ -8481,11 +8483,8 @@ export default function App() {
       console.error('update_client_upsell_event error:', error);
       throw error;
     }
-    // Update the edited event itself locally for an instant reflect; any OTHER Upsell rows the
-    // RPC shifted inside the same cycle window will arrive via the existing client_upsell_events
-    // realtime subscription rather than being recomputed here — that avoids duplicating the
-    // cycle-window boundary logic (and risking it drifting out of sync with the SQL) on the
-    // client. Nothing on `clients` is ever touched here any more.
+    // Updates ONLY the edited event locally — the RPC itself touches only this one row too, no
+    // other client_upsell_events row and no `clients` row is ever changed by this.
     setClientUpsellEvents((prev) =>
       prev.map((e) =>
         e.id === eventId
