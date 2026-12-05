@@ -111,6 +111,16 @@ const InlineFilePreview: React.FC<{
   size?: number;
 }> = ({ url, mimeType, alt, size = 64 }) => {
   const [expanded, setExpanded] = useState(false);
+  // Owner report (2026-12-05): transfer-screenshot/contract previews "always" show broken — the
+  // browser's native broken-image icon, meaning the <img> DID get a non-empty signed URL but the
+  // actual GET failed (expired/missing object), not the empty-url skeleton path below. Previously
+  // there was no way to tell those two apart from the owner's side, or to recover without reloading
+  // the whole page. Now: a failed <img> load flips to this same state, showing a clear message plus
+  // a one-click "Retry" that re-mounts the <img> with a cache-busted src, so a transient expired-URL
+  // case recovers in place; a load that fails again confirms the underlying file itself is the
+  // problem, not just a stale URL — exactly the distinction needed to know which fix is required.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
   const looksLikeImage = !mimeType || mimeType.startsWith('image/');
   if (!url) {
     return <div className="w-full h-16 rounded-lg bg-stone-900/60 border border-stone-800 animate-pulse" />;
@@ -122,12 +132,34 @@ const InlineFilePreview: React.FC<{
       </a>
     );
   }
+  if (loadFailed) {
+    return (
+      <div
+        className="flex flex-col items-center justify-center gap-1 rounded-lg border border-red-900/50 bg-red-950/20 text-center"
+        style={{ width: size, height: size }}
+      >
+        <AlertTriangle className="w-3.5 h-3.5 text-red-400/80" />
+        <button
+          type="button"
+          onClick={() => {
+            setLoadFailed(false);
+            setRetryToken((t) => t + 1);
+          }}
+          className="text-[9px] text-red-300 underline hover:text-red-200 leading-none"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
   return (
     <>
       <img
-        src={url}
+        key={retryToken}
+        src={retryToken > 0 ? `${url}${url.includes('?') ? '&' : '?'}retry=${retryToken}` : url}
         alt={alt}
         onClick={() => setExpanded(true)}
+        onError={() => setLoadFailed(true)}
         className="rounded-lg border border-stone-700/50 object-cover cursor-zoom-in hover:border-purple-500/60"
         style={{ width: size, height: size }}
       />
