@@ -271,7 +271,18 @@ interface ClientRenewalsPageProps {
   onSetServiceTeamSize: (serviceType: ServiceType, headcount: number) => Promise<void>;
 }
 
-const currentMonthKey = () => new Date().toISOString().slice(0, 7); // "2026-11"
+// Owner's 2026-12-05 clarification: the company's actual "month", for renewal targets, is a fixed,
+// recurring billing cycle running from the 24th of one calendar month to the 23rd of the next —
+// NOT the calendar month itself — and is named after the month the cycle ENDS in (24 Nov–23 Dec
+// is "December", so a target row's month='2026-12-01' means that cycle, not calendar December).
+// Any place that needs "which target-month row does this date belong to" must go through this,
+// not a bare .slice(0, 7) — a date from the 24th through the end of a calendar month belongs to
+// NEXT month's row, not that calendar month's own.
+const businessMonthKeyFor = (iso: string): string => {
+  const date = new Date(`${iso}T00:00:00Z`);
+  const bumped = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + (date.getUTCDate() >= 24 ? 1 : 0), 1));
+  return bumped.toISOString().slice(0, 7);
+};
 const cycleSequence = (client: ClientRecord) => (client.renewal_history_count ?? 0) + 1;
 
 // First/last day of the current month, in the same yyyy-mm-dd shape as client.renewal_date — only
@@ -672,18 +683,24 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   // month regardless of what period the AM is looking at — viewing a past month's Achieved used to
   // get compared against the CURRENT month's Target, producing a meaningless percentage.
   //
+  // Owner's follow-up clarification (same day): the company's own "month" is the fixed 24th-to-23rd
+  // billing cycle businessMonthKeyFor implements above, not the calendar month — so dueDateFrom=
+  // 2026-11-24 must map to the SAME target row as dueDateFrom=2026-12-01 (both fall in the cycle
+  // named "December"), not to November's row. A bare .slice(0, 7) here would have silently split
+  // one real business month's range across two different (and likely both-wrong) target rows.
+  //
   // Two different things share this range now:
-  //  - DISPLAY: every target below is summed across every calendar month whose own month falls
-  //    inside [dueDateFrom, dueDateTo] (same empty-bound-means-unrestricted convention as every
-  //    other tab) — so a range spanning several months adds up each of their targets, same as
-  //    Achieved already adds up every payment in that span regardless of how many months it covers.
-  //  - EDIT: renewal_employee_targets/renewal_overall_targets are still one row per single calendar
-  //    month, so Save still needs exactly one month to write to — the first month touched by the
-  //    selected range (dueDateFrom's own month), falling back to the real current month only when
-  //    no range is set at all.
-  const targetRangeStartMonth = dueDateFrom ? dueDateFrom.slice(0, 7) : null;
-  const targetRangeEndMonth = dueDateTo ? dueDateTo.slice(0, 7) : null;
-  const month = targetRangeStartMonth || currentMonthKey();
+  //  - DISPLAY: every target below is summed across every business-cycle month the selected range
+  //    touches (same empty-bound-means-unrestricted convention as every other tab) — so a range
+  //    spanning several cycles adds up each of their targets, same as Achieved already adds up
+  //    every payment in that span regardless of how many months it covers.
+  //  - EDIT: renewal_employee_targets/renewal_overall_targets are still one row per single
+  //    business-cycle month, so Save still needs exactly one month to write to — the cycle the
+  //    selected range's own start (dueDateFrom) falls in, falling back to today's own cycle only
+  //    when no range is set at all.
+  const targetRangeStartMonth = dueDateFrom ? businessMonthKeyFor(dueDateFrom) : null;
+  const targetRangeEndMonth = dueDateTo ? businessMonthKeyFor(dueDateTo) : null;
+  const month = targetRangeStartMonth || businessMonthKeyFor(new Date().toISOString().slice(0, 10));
   const targetMonthInRange = (targetMonth: string) =>
     (!targetRangeStartMonth || targetMonth.slice(0, 7) >= targetRangeStartMonth) &&
     (!targetRangeEndMonth || targetMonth.slice(0, 7) <= targetRangeEndMonth);
