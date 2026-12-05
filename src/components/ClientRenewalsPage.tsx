@@ -668,6 +668,13 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     return users.find((u) => u.id === id)?.name || id;
   };
 
+  // Owner's 2026-12-05 correction: an Upsell and a renewal are unrelated business events — they
+  // only ever shared clients.renewal_value as a technical coincidence. Edit is therefore always
+  // available on every Upsell now; update_client_upsell_event (20270235000000) scopes its own
+  // recompute to exactly this Upsell's cycle (up to the next renewal, if any) and only touches
+  // the client's live current value when this cycle is still the current one — so there's no
+  // case left where editing a value is actually unsafe or needs to be blocked in the UI.
+
   // Shared Save/Delete handlers for the Upsell tab's inline Edit/Delete — used by both the
   // desktop table and the phone card layout below, so the two can never drift apart.
   const saveUpsellEdit = async (event: ClientUpsellEventRecord, client: ClientRecord | undefined) => {
@@ -1329,30 +1336,30 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
           )}
         </div>
 
-        {(activeSubTab === 'due' || activeSubTab === 'achievements') && (
-          <div className="flex items-center gap-2 text-[11px]">
-            <OverallTargetBadge
-              target={targetAchievedSummary.totalTarget}
-              month={month}
-              canEdit={canManageTargets}
-              onSave={onSetOverallTarget}
-            />
-            <span className="px-2.5 py-1 rounded-full bg-stone-900/50 border border-stone-700/50 text-emerald-400">
-              Achieved: <span className="font-bold">{targetAchievedSummary.totalAchieved.toLocaleString()}</span>
+        {/* Owner's 2026-12-05 request: Target/Achieved now show on every sub-tab, not just
+            Due/Achievements — the condition that used to gate this is gone. */}
+        <div className="flex items-center gap-2 text-[11px]">
+          <OverallTargetBadge
+            target={targetAchievedSummary.totalTarget}
+            month={month}
+            canEdit={canManageTargets}
+            onSave={onSetOverallTarget}
+          />
+          <span className="px-2.5 py-1 rounded-full bg-stone-900/50 border border-stone-700/50 text-emerald-400">
+            Achieved: <span className="font-bold">{targetAchievedSummary.totalAchieved.toLocaleString()}</span>
+          </span>
+          {targetAchievedSummary.pct != null && (
+            <span
+              className={`px-2.5 py-1 rounded-full border font-bold ${
+                targetAchievedSummary.pct >= 100
+                  ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300'
+                  : 'bg-stone-900/50 border-stone-700/50 text-stone-300'
+              }`}
+            >
+              {targetAchievedSummary.pct}%
             </span>
-            {targetAchievedSummary.pct != null && (
-              <span
-                className={`px-2.5 py-1 rounded-full border font-bold ${
-                  targetAchievedSummary.pct >= 100
-                    ? 'bg-emerald-900/30 border-emerald-700/50 text-emerald-300'
-                    : 'bg-stone-900/50 border-stone-700/50 text-stone-300'
-                }`}
-              >
-                {targetAchievedSummary.pct}%
-              </span>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Client list — Due / Achievements. Table for md+ (tablet/laptop/desktop); below it, a
@@ -1758,10 +1765,8 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     ...event.services_added.map((s) => SERVICE_LABELS[s] || s),
                     ...event.other_services_added,
                   ].join(', ') || '—';
-                // Mirrors the server-side check in update_client_upsell_event/delete_client_upsell_event
-                // — only the client's CURRENT Upsell (nothing has renewed/upsold since) can be
-                // edited or deleted directly; an older one is greyed out instead of letting the
-                // user hit the RPC's rejection.
+                // Delete stays restricted to the client's CURRENT Upsell only (unwinding services
+                // on an older delete isn't safe to automate) — mirrors delete_client_upsell_event.
                 const isCurrent =
                   !!client && (client.renewal_value ?? client.contract_value ?? null) === event.new_renewal_value;
                 const rowError = upsellRowError?.id === event.id ? upsellRowError.message : null;
@@ -1814,18 +1819,18 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                     <td className="p-3.5 text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</td>
                     <td className="p-3.5 text-stone-300 text-xs">{recordedByUser?.name || event.recorded_by}</td>
                     <td className="p-3.5">
-                      {isCurrent ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={() => {
-                              setEditingUpsellId(event.id);
-                              setUpsellValueInput(String(event.new_renewal_value));
-                              setUpsellRowError(null);
-                            }}
-                            className="px-2 py-1 rounded-lg text-xs text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
-                          >
-                            Edit
-                          </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => {
+                            setEditingUpsellId(event.id);
+                            setUpsellValueInput(String(event.new_renewal_value));
+                            setUpsellRowError(null);
+                          }}
+                          className="px-2 py-1 rounded-lg text-xs text-stone-300 bg-stone-800/60 hover:bg-stone-700/60"
+                        >
+                          Edit
+                        </button>
+                        {isCurrent ? (
                           <button
                             disabled={upsellBusyId === event.id}
                             onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
@@ -1833,12 +1838,12 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                           >
                             Delete
                           </button>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] text-stone-500" title="A later renewal or Upsell has already happened for this client — this one can no longer be edited or deleted directly.">
-                          Locked
-                        </span>
-                      )}
+                        ) : (
+                          <span className="text-[11px] text-stone-500" title="Delete is only available for the client's single latest Upsell — removing an older one would also need to unwind which services every later Upsell carried forward.">
+                            —
+                          </span>
+                        )}
+                      </div>
                       {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
                     </td>
                   </tr>
@@ -1923,7 +1928,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         Save
                       </button>
                     </div>
-                  ) : isCurrent ? (
+                  ) : (
                     <div className="flex items-center gap-1.5">
                       <button
                         onClick={() => {
@@ -1935,18 +1940,20 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       >
                         Edit
                       </button>
-                      <button
-                        disabled={upsellBusyId === event.id}
-                        onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
-                        className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
-                      >
-                        Delete
-                      </button>
+                      {isCurrent ? (
+                        <button
+                          disabled={upsellBusyId === event.id}
+                          onClick={() => deleteUpsellEvent(event, client?.name || event.client_id)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs text-rose-300 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-30"
+                        >
+                          Delete
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-stone-500" title="Delete is only available for the client's single latest Upsell — removing an older one would also need to unwind which services every later Upsell carried forward.">
+                          Delete unavailable
+                        </span>
+                      )}
                     </div>
-                  ) : (
-                    <span className="text-[11px] text-stone-500" title="A later renewal or Upsell has already happened for this client — this one can no longer be edited or deleted directly.">
-                      Locked
-                    </span>
                   )}
                   {rowError && <p className="text-[11px] text-rose-400 mt-1">{rowError}</p>}
                 </div>
