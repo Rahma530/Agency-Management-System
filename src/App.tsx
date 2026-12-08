@@ -5964,6 +5964,29 @@ export default function App() {
     showNotification(`Service brief assigned to specialist: ${agent?.name || agentId}`);
   };
 
+  // Owner's 2026-12-08 request: Unassign a specialist from a client WITHOUT picking a replacement
+  // at the same time — e.g. to free up their capacity first, review everyone's load, then assign
+  // someone new separately. This genuinely never existed before (confirmed: no DELETE grant/RLS
+  // ever existed on public.assignments — see 20270244000000_assignments_delete_unassign.sql,
+  // which this relies on). Deletes the assignments row outright rather than setting agent_id to
+  // null, since assignments has no "unassigned" placeholder row concept — resolveActiveClientIds
+  // (src/lib/capacity.ts) and every other consumer already treat "no row" as "not assigned",
+  // exactly the same as a row that was never created.
+  const handleUnassignServiceAgent = async (clientId: string, serviceType: ServiceType) => {
+    const existing = assignments.find((a) => a.client_id === clientId && a.service_type === serviceType);
+    if (!existing) return;
+    if (supabaseActive) {
+      const { error } = await supabase.from('assignments').delete().eq('id', existing.id);
+      if (error) {
+        console.error('Supabase assignment delete error:', error);
+        showNotification('Unable to unassign this specialist.', 'info');
+        return;
+      }
+    }
+    setAssignments((prev) => prev.filter((a) => a.id !== existing.id));
+    showNotification('Specialist unassigned.');
+  };
+
   // Graphic Design assignment: now a standalone service_type (per explicit product decision — a
   // client can need design work without being subscribed to Social Media at all), so it's handled
   // by the generic handleAssignServiceAgent above like any other service — no special-casing
@@ -10208,6 +10231,7 @@ export default function App() {
                     onAssignAMAgent={handleAssignAMAgent}
                     onAssignAMTeamLead={handleAssignAMTeamLead}
                     onAssignServiceAgent={handleAssignServiceAgent}
+                    onUnassignServiceAgent={handleUnassignServiceAgent}
                     onUpdateTaskStatus={handleUpdateTaskStatus}
                     onUpdateClientStatus={handleUpdateClientStatus}
                     onConfirmClientRenewal={handleConfirmClientRenewal}
@@ -10299,6 +10323,7 @@ export default function App() {
                     onAssignAMAgent={handleAssignAMAgent}
                     onAssignAMTeamLead={handleAssignAMTeamLead}
                     onAssignServiceAgent={handleAssignServiceAgent}
+                    onUnassignServiceAgent={handleUnassignServiceAgent}
                     onUpdateTaskStatus={handleUpdateTaskStatus}
                     onUpdateClientStatus={handleUpdateClientStatus}
                     onConfirmClientRenewal={handleConfirmClientRenewal}
@@ -10388,6 +10413,7 @@ export default function App() {
                     onAssignAMAgent={handleAssignAMAgent}
                     onAssignAMTeamLead={handleAssignAMTeamLead}
                     onAssignServiceAgent={handleAssignServiceAgent}
+                    onUnassignServiceAgent={handleUnassignServiceAgent}
                     onSaveBrief={handleSaveBrief}
                     onSubmitBrief={handleSubmitBrief}
                     briefFieldSchemas={briefFieldSchemas}
@@ -10513,6 +10539,7 @@ export default function App() {
                   seoInsights={seoInsights}
                   clientPortalUsers={clientPortalUsers}
                   onAssignServiceAgent={handleAssignServiceAgent}
+                  onUnassignServiceAgent={handleUnassignServiceAgent}
                   onSaveBrief={handleSaveBrief}
                   onSubmitBrief={handleSubmitBrief}
                   briefFieldSchemas={briefFieldSchemas}
@@ -10708,6 +10735,7 @@ export default function App() {
                     assignments={assignments}
                     currentUser={currentUser}
                     onAssignServiceAgent={handleAssignServiceAgent}
+                    onUnassignServiceAgent={handleUnassignServiceAgent}
                     onUpdateClientDetails={handleUpdateClientDetails}
                   />
                 )}
@@ -10775,6 +10803,7 @@ export default function App() {
                   onCreateCampaign={handleCreateCampaign}
                   onUpdateCampaign={handleUpdateCampaign}
                   onAssignServiceAgent={handleAssignServiceAgent}
+                  onUnassignServiceAgent={handleUnassignServiceAgent}
                   onGenerateComparison={handleGenerateComparison}
                   onGenerateReport={handleGenerateReport}
                   onGenerateAiSummary={handleGenerateCampaignSummary}

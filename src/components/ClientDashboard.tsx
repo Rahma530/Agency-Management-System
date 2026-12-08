@@ -199,6 +199,11 @@ interface ClientDashboardProps {
     agentId: string,
     reasonNotes?: string
   ) => Promise<void>;
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time (e.g. to free their capacity first, review everyone's load, then assign someone
+  // new separately). Optional only so existing call sites that don't pass it still compile — the
+  // "Unassign" button simply doesn't render without it.
+  onUnassignServiceAgent?: (clientId: string, serviceType: ServiceType) => Promise<void>;
   onUpdateTaskStatus?: (taskId: string, newStatus: TaskStatus) => Promise<void>;
   onCreateCampaign?: (campaignData: Partial<CampaignRecord>) => Promise<void> | void;
   onUpdateClientStatus?: (
@@ -350,6 +355,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   onAssignAMAgent,
   onAssignAMTeamLead,
   onAssignServiceAgent,
+  onUnassignServiceAgent,
   onUpdateTaskStatus,
   onCreateCampaign,
   onUpdateClientStatus,
@@ -410,6 +416,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
     Partial<Record<AssignableServiceType, string>>
   >({});
   const [assigningServiceType, setAssigningServiceType] = useState<AssignableServiceType | null>(null);
+  const [unassigningServiceType, setUnassigningServiceType] = useState<AssignableServiceType | null>(null);
   const [assignmentError, setAssignmentError] = useState('');
   const [showDesignerWorkloadModal, setShowDesignerWorkloadModal] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -658,29 +665,47 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   // at the point of deciding who to hand a new client to, without opening every client one by one.
   // Counts across the full `assignments` array this viewer can see (not just this client) — for
   // am_agent that's scoped to their own clients under RLS, so their count is a signal within their
-  // own portfolio, not a true agency-wide total. Does not exclude closed clients (ClientDashboard
-  // has no full client list to check status against), so it is a close approximation, not exact.
+  // own portfolio, not a true agency-wide total.
+  //
+  // Owner's 2026-12-08 request: a Closed client should drop OUT of this count too, same as it
+  // already does for the main Capacity screens (resolveActiveClientIds in lib/capacity.ts,
+  // get_capacity_snapshot — neither of which this feature reuses, since it's a plain assignments
+  // count, not a UserCapacityData consumer). Every render site actually passes `allClients` (App.tsx
+  // x2, AMQueue, CampaignManagementModule — confirmed), so this can filter by clients.status just
+  // like those do. Only when allClients is genuinely absent does it fall back to the old
+  // closed-inclusive approximation, since there's then no client list to check status against.
   const graphicDesignerClientCounts = useMemo(() => {
     const counts = new Map<string, number>();
     assignments.forEach((a) => {
       if (a.service_type !== 'graphic_design') return;
+      if (allClients) {
+        const assignedClient = allClients.find((c) => c.id === a.client_id);
+        if (assignedClient && assignedClient.status === 'closed') return;
+      }
       counts.set(a.agent_id, (counts.get(a.agent_id) || 0) + 1);
     });
     return counts;
-  }, [assignments]);
+  }, [assignments, allClients]);
 
   // Full per-designer breakdown with client NAMES (not just a count) — kept out of the assignment
   // dropdown above on purpose (a long client list per option would break that menu's layout) and
   // shown instead in its own modal (see showDesignerWorkloadModal below), so whoever is assigning
   // can open "View all designers' workload" to actually see who's free before handing over a new
-  // client. Needs allClients to resolve client_id -> name; without it (a render path that doesn't
-  // pass allClients) each designer still shows with their count, just no names underneath.
+  // client. Needs allClients to resolve client_id -> name AND, per the owner's 2026-12-08 request
+  // above, to exclude Closed clients from both the count and the name list; without allClients (a
+  // render path that doesn't pass it) each designer still shows with the closed-inclusive
+  // approximate count, just no names underneath.
   const graphicDesignerWorkload = useMemo(() => {
     return getEligibleServiceAssignees(users, 'graphic_design')
       .map((designer) => {
-        const designerAssignments = assignments.filter(
-          (a) => a.service_type === 'graphic_design' && a.agent_id === designer.id
-        );
+        const designerAssignments = assignments.filter((a) => {
+          if (a.service_type !== 'graphic_design' || a.agent_id !== designer.id) return false;
+          if (allClients) {
+            const assignedClient = allClients.find((c) => c.id === a.client_id);
+            if (assignedClient && assignedClient.status === 'closed') return false;
+          }
+          return true;
+        });
         const clientNames = allClients
           ? designerAssignments
               .map((a) => allClients.find((c) => c.id === a.client_id)?.name)
@@ -1235,6 +1260,21 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
     }
   };
 
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time.
+  const handleUnassignServiceAgent = async (serviceType: AssignableServiceType) => {
+    if (!onUnassignServiceAgent) return;
+    setUnassigningServiceType(serviceType);
+    try {
+      setAssignmentError('');
+      await onUnassignServiceAgent(client.id, serviceType);
+    } catch (err: any) {
+      setAssignmentError(err?.message || 'Unable to unassign this specialist.');
+    } finally {
+      setUnassigningServiceType(null);
+    }
+  };
+
   const canManageServiceAssignments =
     currentUser.role === 'executive' ||
     currentUser.role === 'head_of_technical';
@@ -1288,6 +1328,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
     const selectedAgentId = selectedServiceAgentIds[serviceType] || '';
     const currentAssignment = clientAssignments.find((a) => a.service_type === serviceType);
     const isAssigning = assigningServiceType === serviceType;
+    const isUnassigning = unassigningServiceType === serviceType;
 
     return (
       <div className="p-4 rounded-xl border border-purple-900/30 bg-[#161224]/80">
@@ -1343,6 +1384,18 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
             >
               {isAssigning ? 'Assigning...' : 'Assign'}
             </button>
+            {/* Owner's 2026-12-08 request: clear this assignment without picking a replacement at
+                the same time — e.g. to free up this specialist's capacity first, review everyone's
+                load, then assign someone new separately. */}
+            {currentAssignment && onUnassignServiceAgent && (
+              <button
+                onClick={() => handleUnassignServiceAgent(serviceType)}
+                disabled={isUnassigning}
+                className="text-xs px-2.5 py-2 rounded bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 font-bold transition-all disabled:opacity-50 shrink-0"
+              >
+                {isUnassigning ? '...' : 'Unassign'}
+              </button>
+            )}
           </div>
         )}
       </div>
