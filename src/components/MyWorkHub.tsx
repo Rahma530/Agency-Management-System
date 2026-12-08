@@ -37,14 +37,14 @@ import {
   TaskTypeRecord,
 } from '../types/database';
 import { getRoleInfo, AppModuleId } from '../data/roles';
-import { getTodayStr, isTaskDueToday, isTaskOverdueForAssignee, getSortedEmployeeTasks } from '../lib/employeeWork';
+import { getTodayStr, isTaskDueToday, isTaskOverdueForAssignee, getSortedEmployeeTasks, isTaskWorkloadOpen } from '../lib/employeeWork';
 import { TASK_STATUS_ORDER, isTaskDone, resolveTaskAssigneeIds } from '../lib/taskLifecycle';
 import { resolveDepartmentClients, resolveComparisonPeriods } from '../lib/reportingEngine';
 import { canSeeContractValue, canAccessClientOnboarding, canHardDeleteTasks } from '../lib/permissions';
 import { computeTaskDeletionPreview, collectTaskSubtreeIds, StagedTaskAttachment } from '../lib/taskOperations';
 import { TaskAttachmentPicker } from './TaskAttachmentPicker';
 import { DailyLogAttachmentsList } from './DailyLogAttachmentsList';
-import { CLIENT_STATUS_META } from '../lib/clientStatus';
+import { CLIENT_STATUS_META, isPausedClient } from '../lib/clientStatus';
 import { matchesClientQuery } from '../lib/clientSearch';
 import { canEditOwnDailyLog } from '../lib/dailyLogs';
 import { DateRangeFilterState, defaultDateRangeFilterState, resolveDateRangeFilter } from '../lib/dateRangePresets';
@@ -162,15 +162,26 @@ const SERVICE_BY_ROLE: Partial<Record<UserRole, ServiceType>> = {
 };
 const SERVICE_TEAM_LEAD_ROLES: UserRole[] = ['media_buying_team_lead', 'seo_team_lead', 'social_media_team_lead'];
 
-// graphic_designer/video_editor/programming_agent have no AssignmentRecord
-// relationship (that machinery only exists for the three departments above —
-// interface design does not create an assignment row for these roles;
-// programming_agent was deliberately kept
-// task-based only per Module 12 Phase 1), so "their" clients are derived
-// from active task assignment instead: a genuinely different, more
-// transient signal than an owned relationship, but the only one this app's
-// data model actually gives these roles.
-const TASK_DERIVED_CLIENT_ROLES: UserRole[] = ['graphic_designer', 'video_editor', 'programming_agent', 'ui_ux_designer'];
+// Owner's 2026-12-08 report: for graphic_designer/ui_ux_designer specifically, this comment is now
+// stale — 'graphic_design' and 'interface' both got a real assignments-table relationship a while
+// back (see SERVICE_ASSIGNMENT_CONFIG in lib/serviceAssignment.ts; ClientDashboard's own
+// graphicDesignerClientCounts/Workload already use it), this file was just never updated to match.
+// Two confirmed symptoms from the plain "any task, ever" derivation below: (1) a closed client
+// never dropped out, since it never checked clients.status at all, and (2) a designer who merely
+// covered a colleague's task once or twice — without actually owning the client — permanently
+// picked that client up here, since it matched on ANY task regardless of status (even a long-done
+// completed one) rather than a currently open one.
+//
+// video_editor/programming_agent genuinely have no AssignmentRecord relationship (programming_agent
+// was deliberately kept task-based only per Module 12 Phase 1) — for those two only, still derive
+// from task assignment, but narrowed to an actually OPEN (workload) task on a non-closed/paused
+// client, matching resolveActiveClientIds' own definition (lib/capacity.ts) instead of "ever had
+// any task at all".
+const TASK_DERIVED_CLIENT_ROLES: UserRole[] = ['video_editor', 'programming_agent'];
+const ASSIGNMENT_SERVICE_BY_DESIGN_ROLE: Partial<Record<UserRole, ServiceType>> = {
+  graphic_designer: 'graphic_design',
+  ui_ux_designer: 'interface',
+};
 
 const STATUS_LABELS: Record<TaskStatus, string> = {
   todo: 'To Do',
@@ -332,9 +343,30 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
       );
     }
 
+    // graphic_designer/ui_ux_designer: real assignments-table relationship (see comment above the
+    // constants) — same source ClientDashboard's own designer-assignment picker uses — so this
+    // only shows a client while it's both non-closed/paused AND actually formally assigned here.
+    const designAssignmentService = ASSIGNMENT_SERVICE_BY_DESIGN_ROLE[role];
+    if (designAssignmentService) {
+      return clients.filter(
+        (c) =>
+          c.status !== 'closed' &&
+          !isPausedClient(c) &&
+          assignments.some((a) => a.client_id === c.id && a.service_type === designAssignmentService && a.agent_id === currentUser.id)
+      );
+    }
+
     if (TASK_DERIVED_CLIENT_ROLES.includes(role)) {
-      return clients.filter((c) =>
-        tasks.some((t) => t.client_id === c.id && resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(currentUser.id))
+      return clients.filter(
+        (c) =>
+          c.status !== 'closed' &&
+          !isPausedClient(c) &&
+          tasks.some(
+            (t) =>
+              t.client_id === c.id &&
+              isTaskWorkloadOpen(t.status) &&
+              resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(currentUser.id)
+          )
       );
     }
 
