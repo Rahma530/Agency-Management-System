@@ -344,34 +344,38 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
     }
 
     // graphic_designer/ui_ux_designer: real assignments-table relationship (see comment above the
-    // constants) — same source ClientDashboard's own designer-assignment picker uses — so this
-    // only shows a client while it's both non-closed/paused AND actually formally assigned here.
+    // constants) — same source ClientDashboard's own designer-assignment picker uses. Owner's
+    // 2026-12-08 clarification: a closed client should still be LISTED here (not disappear — its
+    // own status badge already renders via CLIENT_STATUS_META below), it just shouldn't be counted
+    // toward the workload number — see activeMyClientsCount below, which is what actually drops it.
     const designAssignmentService = ASSIGNMENT_SERVICE_BY_DESIGN_ROLE[role];
     if (designAssignmentService) {
-      return clients.filter(
-        (c) =>
-          c.status !== 'closed' &&
-          !isPausedClient(c) &&
-          assignments.some((a) => a.client_id === c.id && a.service_type === designAssignmentService && a.agent_id === currentUser.id)
+      return clients.filter((c) =>
+        assignments.some((a) => a.client_id === c.id && a.service_type === designAssignmentService && a.agent_id === currentUser.id)
       );
     }
 
     if (TASK_DERIVED_CLIENT_ROLES.includes(role)) {
-      return clients.filter(
-        (c) =>
-          c.status !== 'closed' &&
-          !isPausedClient(c) &&
-          tasks.some(
-            (t) =>
-              t.client_id === c.id &&
-              isTaskWorkloadOpen(t.status) &&
-              resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(currentUser.id)
-          )
+      return clients.filter((c) =>
+        tasks.some(
+          (t) =>
+            t.client_id === c.id &&
+            isTaskWorkloadOpen(t.status) &&
+            resolveTaskAssigneeIds(t.id, taskAssignees, t.assigned_to).includes(currentUser.id)
+        )
       );
     }
 
     return [];
   }, [showClients, currentUser.role, currentUser.id, clients, assignments, tasks, taskAssignees]);
+
+  // The "My Clients" header count (line ~692 below) — unlike the list itself, this is meant to
+  // read as the employee's current workload, so a closed/paused client is excluded from the
+  // number even though it stays visible (with its own status badge) in the list underneath.
+  const activeMyClientsCount = useMemo(
+    () => myClients.filter((c) => c.status !== 'closed' && !isPausedClient(c)).length,
+    [myClients]
+  );
 
   // Module 14: search narrows only the rendered "My Clients" list — the gained/lost metrics
   // below stay scoped to the full myClients roster, not the search-narrowed view.
@@ -689,7 +693,7 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
           <Building2 className="w-4 h-4 text-purple-400" />
           <h3 className="text-xs font-bold text-white">My Clients</h3>
         </div>
-        <span className="text-[11px] text-stone-400 font-mono">{myClients.length}</span>
+        <span className="text-[11px] text-stone-400 font-mono">{activeMyClientsCount}</span>
       </div>
 
       {myClients.length > 0 && (
