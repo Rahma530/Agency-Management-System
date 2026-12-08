@@ -89,6 +89,10 @@ interface CampaignManagementModuleProps {
     agentId: string,
     reasonNotes?: string
   ) => Promise<void>;
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time. Forwarded straight through to the embedded ClientDashboard below. Optional only
+  // so existing callers that don't pass it still compile.
+  onUnassignServiceAgent?: (clientId: string, serviceType: ServiceType) => Promise<void>;
   onGenerateComparison?: (
     scope: ReportScope,
     mode: ReportMode,
@@ -281,6 +285,7 @@ export const CampaignManagementModule: React.FC<CampaignManagementModuleProps> =
   onCreateCampaign,
   onUpdateCampaign,
   onAssignServiceAgent,
+  onUnassignServiceAgent,
   onGenerateComparison,
   onGenerateReport,
   onGenerateAiSummary,
@@ -1927,6 +1932,7 @@ export const CampaignManagementModule: React.FC<CampaignManagementModuleProps> =
           onSetPlatformConnectionStatus={onSetPlatformConnectionStatus}
           onUpdatePaymentTracking={onUpdatePaymentTracking}
           onAssignServiceAgent={onAssignServiceAgent}
+          onUnassignServiceAgent={onUnassignServiceAgent}
           onUpdateClientDates={onUpdateClientDates}
           onUpdateClientDetails={onUpdateClientDetails}
           onUpdateClientAccess={onUpdateClientAccess}

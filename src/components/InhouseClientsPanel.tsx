@@ -28,6 +28,10 @@ interface InhouseClientsPanelProps {
     agentId: string,
     reasonNotes?: string
   ) => Promise<void>;
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time — e.g. to free up their capacity first, review everyone's load, then assign
+  // someone new separately. Optional only so existing callers that don't pass it still compile.
+  onUnassignServiceAgent?: (clientId: string, serviceType: AssignableServiceType) => Promise<void>;
   onUpdateClientDetails: (clientId: string, patch: Record<string, unknown>) => Promise<void>;
 }
 
@@ -45,12 +49,14 @@ export const InhouseClientsPanel: React.FC<InhouseClientsPanelProps> = ({
   assignments,
   currentUser,
   onAssignServiceAgent,
+  onUnassignServiceAgent,
   onUpdateClientDetails,
 }) => {
   const [selectedClientId, setSelectedClientId] = useState<string | null>(clients[0]?.id || null);
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
   const [selectedServiceAgentIds, setSelectedServiceAgentIds] = useState<Record<string, string>>({});
   const [assigningServiceType, setAssigningServiceType] = useState<string | null>(null);
+  const [unassigningServiceType, setUnassigningServiceType] = useState<string | null>(null);
   const [assignmentError, setAssignmentError] = useState('');
 
   const selectedClient = clients.find((c) => c.id === selectedClientId) || clients[0] || null;
@@ -84,6 +90,22 @@ export const InhouseClientsPanel: React.FC<InhouseClientsPanelProps> = ({
       setAssignmentError(err?.message || 'Unable to update this assignment.');
     } finally {
       setAssigningServiceType(null);
+    }
+  };
+
+  // Owner's 2026-12-08 request: clear this assignment without picking a replacement at the same
+  // time — e.g. to free up this specialist's capacity first, review everyone's load, then assign
+  // someone new separately.
+  const handleUnassign = async (serviceType: AssignableServiceType) => {
+    if (!selectedClient || !onUnassignServiceAgent) return;
+    setUnassigningServiceType(serviceType);
+    setAssignmentError('');
+    try {
+      await onUnassignServiceAgent(selectedClient.id, serviceType);
+    } catch (err: any) {
+      setAssignmentError(err?.message || 'Unable to unassign this specialist.');
+    } finally {
+      setUnassigningServiceType(null);
     }
   };
 
@@ -161,6 +183,7 @@ export const InhouseClientsPanel: React.FC<InhouseClientsPanelProps> = ({
                 const assignedUser = users.find((u) => u.id === currentAssignment?.agent_id);
                 const selectedAgentId = selectedServiceAgentIds[serviceType] || '';
                 const isAssigning = assigningServiceType === serviceType;
+                const isUnassigning = unassigningServiceType === serviceType;
 
                 return (
                   <div key={serviceType} className="p-4 rounded-xl border border-purple-900/30 bg-[#161224]/80">
@@ -204,6 +227,15 @@ export const InhouseClientsPanel: React.FC<InhouseClientsPanelProps> = ({
                         >
                           {isAssigning ? 'Assigning...' : 'Assign'}
                         </button>
+                        {currentAssignment && onUnassignServiceAgent && (
+                          <button
+                            onClick={() => handleUnassign(serviceType)}
+                            disabled={isUnassigning}
+                            className="text-xs px-2.5 py-2 rounded bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 font-bold transition-all disabled:opacity-50 shrink-0"
+                          >
+                            {isUnassigning ? '...' : 'Unassign'}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

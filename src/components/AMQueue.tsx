@@ -118,6 +118,10 @@ interface AMQueueProps {
     agentId: string,
     reasonNotes?: string
   ) => Promise<void>;
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time. Forwarded straight through to the embedded ClientDashboard below. Optional only
+  // so existing callers that don't pass it still compile.
+  onUnassignServiceAgent?: (clientId: string, serviceType: ServiceType) => Promise<void>;
   onSaveBrief: (briefData: {
     client_id: string;
     service_type: ServiceType;
@@ -475,6 +479,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
   onAssignAMAgent,
   onAssignAMTeamLead,
   onAssignServiceAgent,
+  onUnassignServiceAgent,
   onSaveBrief,
   onSubmitBrief,
   briefFieldSchemas,
@@ -1773,6 +1778,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
           onAssignAMAgent={onAssignAMAgent}
           onAssignAMTeamLead={onAssignAMTeamLead}
           onAssignServiceAgent={onAssignServiceAgent}
+          onUnassignServiceAgent={onUnassignServiceAgent}
           onUpdateTaskStatus={onUpdateTaskStatus}
           onUpdateClientStatus={onUpdateClientStatus}
           onConfirmClientRenewal={onConfirmClientRenewal}

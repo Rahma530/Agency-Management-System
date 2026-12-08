@@ -95,6 +95,11 @@ interface ServiceBriefsRoutingViewProps {
     agentId: string,
     reasonNotes?: string
   ) => Promise<void>;
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time — e.g. to free up their capacity first, review everyone's load here (this is
+  // exactly where capacity is shown, via getCapacityIndicator below), then assign someone new
+  // separately. Optional only so existing call sites that don't pass it still compile.
+  onUnassignServiceAgent?: (clientId: string, serviceType: ServiceType) => Promise<void>;
   onMarkBriefViewed?: (briefId: string) => Promise<void> | void;
   onMarkAssignmentViewed?: (assignmentId: string) => Promise<void> | void;
   onNavigateToModule?: (module: AppModuleId, prefillAssigneeName?: string) => void;
@@ -443,6 +448,7 @@ export const ServiceBriefsRoutingView: React.FC<ServiceBriefsRoutingViewProps> =
   seoInsights = [],
   clientPortalUsers = [],
   onAssignServiceAgent,
+  onUnassignServiceAgent,
   onMarkBriefViewed,
   onMarkAssignmentViewed,
   onNavigateToModule,
@@ -745,6 +751,24 @@ export const ServiceBriefsRoutingView: React.FC<ServiceBriefsRoutingViewProps> =
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch (err: any) {
       console.error('Assignment error:', err);
+    } finally {
+      setIsSubmittingAssignment(false);
+    }
+  };
+
+  // Owner's 2026-12-08 request: clear this assignment without picking a replacement at the same
+  // time — e.g. to free up this specialist's capacity first, review everyone's load (shown right
+  // in the dropdown above via getCapacityIndicator), then assign someone new separately.
+  const handleUnassignAgent = async () => {
+    if (!selectedClient || !onUnassignServiceAgent) return;
+    setIsSubmittingAssignment(true);
+    setSuccessMsg(null);
+    try {
+      await onUnassignServiceAgent(selectedClient.id, serviceType);
+      setSuccessMsg('Specialist unassigned.');
+      setTimeout(() => setSuccessMsg(null), 3000);
+    } catch (err: any) {
+      console.error('Unassignment error:', err);
     } finally {
       setIsSubmittingAssignment(false);
     }
@@ -1163,6 +1187,15 @@ export const ServiceBriefsRoutingView: React.FC<ServiceBriefsRoutingViewProps> =
                       >
                         {isSubmittingAssignment ? 'Assigning...' : 'Assign'}
                       </button>
+                      {currentAssignment?.agent_id && onUnassignServiceAgent && (
+                        <button
+                          onClick={handleUnassignAgent}
+                          disabled={isSubmittingAssignment}
+                          className="py-1.5 px-3 rounded-lg text-xs font-bold bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 disabled:opacity-40 shrink-0"
+                        >
+                          Unassign
+                        </button>
+                      )}
                     </div>
 
                     {successMsg && (

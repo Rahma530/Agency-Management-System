@@ -199,6 +199,11 @@ interface ClientDashboardProps {
     agentId: string,
     reasonNotes?: string
   ) => Promise<void>;
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time (e.g. to free their capacity first, review everyone's load, then assign someone
+  // new separately). Optional only so existing call sites that don't pass it still compile — the
+  // "Unassign" button simply doesn't render without it.
+  onUnassignServiceAgent?: (clientId: string, serviceType: ServiceType) => Promise<void>;
   onUpdateTaskStatus?: (taskId: string, newStatus: TaskStatus) => Promise<void>;
   onCreateCampaign?: (campaignData: Partial<CampaignRecord>) => Promise<void> | void;
   onUpdateClientStatus?: (
@@ -350,6 +355,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   onAssignAMAgent,
   onAssignAMTeamLead,
   onAssignServiceAgent,
+  onUnassignServiceAgent,
   onUpdateTaskStatus,
   onCreateCampaign,
   onUpdateClientStatus,
@@ -410,6 +416,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
     Partial<Record<AssignableServiceType, string>>
   >({});
   const [assigningServiceType, setAssigningServiceType] = useState<AssignableServiceType | null>(null);
+  const [unassigningServiceType, setUnassigningServiceType] = useState<AssignableServiceType | null>(null);
   const [assignmentError, setAssignmentError] = useState('');
   const [showDesignerWorkloadModal, setShowDesignerWorkloadModal] = useState(false);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -1235,6 +1242,21 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
     }
   };
 
+  // Owner's 2026-12-08 request: clear a specialist's assignment without picking a replacement at
+  // the same time.
+  const handleUnassignServiceAgent = async (serviceType: AssignableServiceType) => {
+    if (!onUnassignServiceAgent) return;
+    setUnassigningServiceType(serviceType);
+    try {
+      setAssignmentError('');
+      await onUnassignServiceAgent(client.id, serviceType);
+    } catch (err: any) {
+      setAssignmentError(err?.message || 'Unable to unassign this specialist.');
+    } finally {
+      setUnassigningServiceType(null);
+    }
+  };
+
   const canManageServiceAssignments =
     currentUser.role === 'executive' ||
     currentUser.role === 'head_of_technical';
@@ -1288,6 +1310,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
     const selectedAgentId = selectedServiceAgentIds[serviceType] || '';
     const currentAssignment = clientAssignments.find((a) => a.service_type === serviceType);
     const isAssigning = assigningServiceType === serviceType;
+    const isUnassigning = unassigningServiceType === serviceType;
 
     return (
       <div className="p-4 rounded-xl border border-purple-900/30 bg-[#161224]/80">
@@ -1343,6 +1366,18 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
             >
               {isAssigning ? 'Assigning...' : 'Assign'}
             </button>
+            {/* Owner's 2026-12-08 request: clear this assignment without picking a replacement at
+                the same time — e.g. to free up this specialist's capacity first, review everyone's
+                load, then assign someone new separately. */}
+            {currentAssignment && onUnassignServiceAgent && (
+              <button
+                onClick={() => handleUnassignServiceAgent(serviceType)}
+                disabled={isUnassigning}
+                className="text-xs px-2.5 py-2 rounded bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 font-bold transition-all disabled:opacity-50 shrink-0"
+              >
+                {isUnassigning ? '...' : 'Unassign'}
+              </button>
+            )}
           </div>
         )}
       </div>
