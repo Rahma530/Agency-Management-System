@@ -13,7 +13,6 @@
     "bootstrap-first-admin": "tsx scripts/bootstrapFirstAdmin.ts",
     "provision-auth-users": "tsx scripts/provisionAuthUsers.ts",
     "deactivate-auth-users": "tsx scripts/deactivateAuthUser.ts",
-    "check-employee-auth-adoption": "tsx scripts/checkEmployeeAuthAdoption.ts",
     "test": "vitest run"
   },
   "dependencies": {
