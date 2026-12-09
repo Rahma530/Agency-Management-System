@@ -1,6 +1,7 @@
 import { ActivityRecord, TaskAssigneeLogRecord, TaskAttachmentRecord, TaskAssigneeRecord, TaskCommentRecord, TaskEventRecord, TaskPlatformLinkRecord, TaskPriority, TaskRecord, TaskStatus, TeamTaskActivityFeedRow } from '../types/database';
 import { buildAttachmentStoragePath, fetchAllRows, supabaseRaw } from './supabase';
 import { sha256ForBlob } from './taskCreateRecovery';
+import { withResultRetry } from './retry';
 
 export interface CapacitySnapshotRow {
   user_id: string;
@@ -431,15 +432,21 @@ export const addTaskAttachmentForCopies = async (
     throw new Error('This attachment is only partially linked. Refresh before retrying.');
   }
 
-  const { error: uploadError } = await supabaseRaw.storage
-    .from('task-attachments')
-    .upload(storagePath, staged.file, { contentType: staged.file.type });
+  // 2026-12-09: the first upload attempt failing used to fall straight into the "maybe this is a
+  // real conflict" disambiguation below — but the overwhelming real-world cause (confirmed by the
+  // owner: fails once or twice, then succeeds on a bare manual retry; worse on mobile) is just a
+  // flaky connection or a momentarily-busy mobile file provider, not a genuine Storage conflict.
+  // A few short, silent retries first means most of these never even reach — let alone end at —
+  // the scary "manual review required" message below.
+  const { error: uploadError } = await withResultRetry(() =>
+    supabaseRaw.storage.from('task-attachments').upload(storagePath, staged.file, { contentType: staged.file.type })
+  );
   if (uploadError) {
-    const { data: existingObject, error: downloadError } = await supabaseRaw.storage
-      .from('task-attachments')
-      .download(storagePath);
+    const { data: existingObject, error: downloadError } = await withResultRetry(() =>
+      supabaseRaw.storage.from('task-attachments').download(storagePath)
+    );
     if (downloadError || !existingObject) {
-      throw new Error(`Unable to upload ${staged.file.name}, and the existing object could not be safely verified. Manual review is required.`);
+      throw new Error(`Unable to upload ${staged.file.name} after multiple attempts. Please check your connection and retry — it's safe to try again.`);
     }
     const [expectedHash, existingHash] = await Promise.all([
       staged.sha256 ? Promise.resolve(staged.sha256) : sha256ForBlob(staged.file),

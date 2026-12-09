@@ -30,6 +30,7 @@ import { extractLinks, URL_RE } from '../../lib/textLinks';
 import { CLIENT_SERVICES, getClientServices, SERVICE_LABELS } from '../../lib/clientServices';
 import { classifyWorkLogService, classifyWorkLogServiceWithAssignmentFallback } from '../../lib/workLogServiceClassification';
 import { parseDoneLinks } from '../../lib/taskLifecycle';
+import { withResultRetry } from '../../lib/retry';
 import { CampaignSummaryWorkItem, WorkItemGroup, WorkItemGroupGenerationResult, StructuredClientReportGenerationResult, StructuredClientReportResult, formatPeriodLabel } from './ComparisonDisplay';
 import { ReportContentPreview } from './ReportContentPreview';
 
@@ -1002,9 +1003,9 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       const imageId = `rimg-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 6)}`;
       const storagePath = buildReportImageStoragePath(selectedReport.id, imageId, file.name);
 
-      const { error: uploadError } = await supabase.storage
-        .from('report-images')
-        .upload(storagePath, file, { contentType: file.type });
+      const { error: uploadError } = await withResultRetry(() =>
+        supabase.storage.from('report-images').upload(storagePath, file, { contentType: file.type })
+      );
       if (uploadError) throw uploadError;
 
       const newImagePayload: ReportImageRecord = {

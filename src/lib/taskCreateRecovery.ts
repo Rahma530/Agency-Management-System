@@ -1,4 +1,5 @@
 import type { CreateTaskFormInput, StagedTaskAttachment } from './taskOperations';
+import { withThrowRetry } from './retry';
 
 const RECOVERY_PREFIX = 'ams:create-task-recovery:v1:';
 
@@ -30,8 +31,14 @@ export interface TaskCreateRecoveryRecord {
 
 const storageKey = (userId: string) => `${RECOVERY_PREFIX}${encodeURIComponent(userId)}`;
 
+// 2026-12-09: reading a mobile-picked file's bytes (a WhatsApp-shared image, an iCloud/Google
+// Photos original not yet fully downloaded to the device) can transiently fail with a raw OS/
+// browser error ("A requested file or directory could not be found...") if the underlying content
+// provider hasn't finished materializing the file yet. withThrowRetry gives it a few short, silent
+// retries before giving up — the same fix class as withResultRetry below for Storage uploads, just
+// for a call that throws instead of returning `{ error }`.
 export const sha256ForBlob = async (blob: Blob): Promise<string> => {
-  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  const digest = await withThrowRetry(async () => crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 };
 
