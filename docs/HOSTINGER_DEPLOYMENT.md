@@ -17,7 +17,7 @@ Do not use `system.kesraa.com` unless that domain has explicitly been reassigned
 Set these before running the production build:
 
 ```text
-VITE_SUPABASE_URL=https://goxbgyjdgmvtjyaylgdu.supabase.co
+VITE_SUPABASE_URL=https://YOUR_SUPABASE_PROJECT_REF.supabase.co
 VITE_SUPABASE_ANON_KEY=YOUR_PUBLIC_ANON_KEY
 VITE_ENABLE_DEMO_LOGIN=false
 VITE_ENABLE_EMPLOYEE_TESTING_MODE=true

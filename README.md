@@ -28,7 +28,6 @@ Supabase-backed data model with row-level security as the actual access-control 
 - [Testing and verification](#testing-and-verification)
 - [Deployment](#deployment)
 - [Security and privacy notes](#security-and-privacy-notes)
-- [Known limitations](#known-limitations)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -384,27 +383,6 @@ routing configuration.
 - This README was written with a security review of tracked files: no real API keys, database
   credentials, or production secrets were found committed in the repository at the time of
   writing. All example configuration in `.env.example` uses empty or placeholder values.
-
-## Known limitations
-
-- **Employee impersonation** (`VITE_ENABLE_EMPLOYEE_IMPERSONATION`) is explicitly a *temporary*
-  transition feature, intended for removal once every employee has set their own real password —
-  it is not meant to be a permanent capability.
-- **AI-assisted reporting** depends on free-tier quotas across three providers (Gemini, Groq,
-  OpenRouter) and rotates between them; at least one specific provider/model detail (Gemini's
-  thinking-token behavior interacting with output limits) is documented in `.env.example` as
-  unverified against live provider documentation at the time it was written — verify before
-  relying on it in production.
-- **No automated test suite** in the traditional sense — correctness relies on TypeScript's type
-  system plus the targeted behavioral check scripts described above, not integration/unit tests
-  with mocking or fixtures.
-- The **Unified (client) report** HTML export intentionally omits a per-campaign comparison
-  breakdown and screenshot gallery that the **Individual (employee) report** includes — this is a
-  known, deliberate scope gap pending a decision on how that additional data should be sourced, not
-  a bug.
-- Real-time features (chat, notifications, activity feed) are poll-based by design, not
-  WebSocket-based, which trades near-instant delivery for documented reliability reasons — see
-  `src/App.tsx`'s inline comments for the incident history behind that decision.
 
 ## Contributing
 
