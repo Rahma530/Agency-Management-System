@@ -460,13 +460,23 @@ export const addTaskAttachmentForCopies = async (
     }
   }
 
-  const { data, error } = await supabaseRaw.rpc('add_task_attachments_for_copies', {
-    p_task_ids: ids,
-    p_storage_path: storagePath,
-    p_filename: staged.file.name,
-    p_file_size: staged.file.size,
-    p_mime_type: staged.file.type,
-  });
+  // 2026-12-09: this RPC (and the confirmation read below) used to be a single bare call with no
+  // retry — the one link in this whole chain that wasn't covered when the Storage upload/download
+  // calls above were made retry-safe. On a flaky mobile connection that gap is exactly what used to
+  // surface as "Re-select exactly ... (safe metadata retry pending)": the Storage upload now
+  // succeeds (thanks to withResultRetry above), but this RPC call — which actually links that
+  // upload to the task — could still fail outright on the same flaky connection with no retry,
+  // landing straight in the ambiguous "can't confirm" path below. Wrapping it the same way clears
+  // most of these on its own instead of forcing a manual re-select.
+  const { data, error } = await withResultRetry(async () =>
+    await supabaseRaw.rpc('add_task_attachments_for_copies', {
+      p_task_ids: ids,
+      p_storage_path: storagePath,
+      p_filename: staged.file.name,
+      p_file_size: staged.file.size,
+      p_mime_type: staged.file.type,
+    })
+  );
   const returnedRows = (data as TaskAttachmentRecord[] | null) || [];
   if (!error && ids.every((taskId) => returnedRows.some((row) => row.task_id === taskId))) {
     return returnedRows;
@@ -475,10 +485,12 @@ export const addTaskAttachmentForCopies = async (
   // A timeout can arrive after the database transaction committed. Only use a successful,
   // RLS-visible read to prove that every intended reference exists; an empty/failed read cannot
   // prove absence, so never delete the Storage object on this ambiguous path.
-  const { data: confirmed, error: confirmationError } = await supabaseRaw
-    .from('task_attachments')
-    .select('*')
-    .eq('storage_path', storagePath);
+  const { data: confirmed, error: confirmationError } = await withResultRetry(async () =>
+    await supabaseRaw
+      .from('task_attachments')
+      .select('*')
+      .eq('storage_path', storagePath)
+  );
   const confirmedRows = (confirmed as TaskAttachmentRecord[] | null) || [];
   if (!confirmationError && ids.every((taskId) => confirmedRows.some((row) => row.task_id === taskId))) {
     return confirmedRows;
