@@ -29,6 +29,18 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      # 2026-12-09 addition: this workflow previously went straight from `npm install` to
+      # `npm run build` with no verification step at all — a broken business-rule invariant (any
+      # of scripts/check*.ts, run via `npm run lint`) or a broken unit test (`npm run test`,
+      # vitest) would never block a deploy, only a TypeScript/build error would. Neither of these
+      # needs the Supabase/AI secrets below — both are pure logic checks against already-checked-
+      # out source, so they run before Build project receives any secrets.
+      - name: Run lint and invariant checks
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm run test
+
       - name: Build project
         run: npm run build
         env:

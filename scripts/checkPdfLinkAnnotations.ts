@@ -52,16 +52,20 @@ async function main() {
   const pdfBytes = doc.output('arraybuffer') as ArrayBuffer;
   const linkCount = countLinkAnnotations(new Uint8Array(pdfBytes));
   // 2 links total (one from the paragraph body, one from the first bullet item — the second
-  // bullet has no link and must not add one), but drawLinkLines gives each wrapped sub-line of a
-  // long URL its own clickable annotation (point ب: "كل سطر فرعي قابل للضغط"), so a long Google
-  // Docs/Sheets URL that wraps across 2 lines at this page width/font size contributes 2
-  // annotations, not 1 — hence 4 total for these two long URLs, not 2. A regression that drops
-  // annotations entirely (e.g. back to plain unclickable text) would show up as 0, and one that
-  // stops wrapping sub-lines individually would show up as 2.
-  if (linkCount !== 4) {
-    throw new Error(`Expected exactly 4 Link annotations (2 long URLs x 2 wrapped sub-lines each), got ${linkCount}.`);
+  // bullet has no link and must not add one).
+  //
+  // This used to assert 4 (one annotation per wrapped sub-line of the raw, 150+-char printed
+  // URL) — superseded by drawLinkLines's own short-fixed-label change (confirmed real-user
+  // complaint that printing the raw signed URL, JWT token and all, as multi-line visible text was
+  // confusing and added nothing over a clickable one-word label). "View attachment"/"View image"
+  // never wraps to a second sub-line at any realistic page width, so each link now reliably
+  // contributes exactly ONE annotation, never more — this was a stale assertion from before that
+  // change shipped, not a regression this check ever caught. A regression that drops annotations
+  // entirely (back to plain unclickable text) would still show up as 0 here.
+  if (linkCount !== 2) {
+    throw new Error(`Expected exactly 2 Link annotations (one per link, short fixed label, never wraps), got ${linkCount}.`);
   }
-  console.log('OK (1/3): a real PDF with a long, wrapping paragraph link and a long, wrapping bullet link produces one /Subtype /Link annotation per wrapped sub-line (4 total).');
+  console.log('OK (1/3): a real PDF with a long paragraph link and a long bullet link each produce exactly one /Subtype /Link annotation (short fixed label, never wrapped), 2 total.');
 }
 
 // extractLinks/reattachLinks round-trip (point ب's work_items requirement): a link survives
