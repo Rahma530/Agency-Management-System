@@ -1982,30 +1982,49 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
                     />
 
                     {linkedTasksList.length > 0 && (
-                      <div className="pt-2 border-t border-stone-800/80">
+                      <div className="pt-2 border-t border-stone-800/80 space-y-2">
                         <p className="text-[11px] text-stone-400 font-semibold mb-1.5 flex items-center gap-1.5">
                           <CheckSquare className="w-3.5 h-3.5 text-purple-400" />
                           <span>Tasks linked to this report:</span>
                         </p>
-                        <div className="flex flex-wrap gap-2">
-                          {linkedTasksList.map((lt) => (
-                            <button
-                              key={lt.id}
-                              onClick={() => setSelectedTaskDetails(lt)}
-                              className="px-2.5 py-1 rounded-lg text-[11px] bg-stone-800 hover:bg-purple-900/50 text-stone-200 transition-colors flex items-center gap-1 border border-stone-700"
-                            >
-                              <span>{lt.title}</span>
-                              <ExternalLink className="w-2.5 h-2.5 text-purple-300" />
-                            </button>
-                          ))}
-                        </div>
+                        {/* Owner's 2026-12-09 request: each task's Done Link(s) and its own
+                            attachments must read as belonging to THAT task, not as a separate,
+                            unattributed block below every task in the log — so both are nested
+                            directly under that one task's own row instead of the old flat
+                            "all tasks' attachments in one pile" layout. */}
+                        {linkedTasksList.map((lt) => {
+                          const doneLinks = parseDoneLinks(lt.done_link);
+                          return (
+                            <div key={lt.id} className="space-y-1.5">
+                              <button
+                                onClick={() => setSelectedTaskDetails(lt)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] bg-stone-800 hover:bg-purple-900/50 text-stone-200 transition-colors flex items-center gap-1 border border-stone-700"
+                              >
+                                <span>{lt.title}</span>
+                                <ExternalLink className="w-2.5 h-2.5 text-purple-300" />
+                              </button>
+                              {doneLinks.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5 pl-1">
+                                  {doneLinks.map((link, i) => (
+                                    <a
+                                      key={`${lt.id}-done-${i}`}
+                                      href={link}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] bg-purple-950/40 hover:bg-purple-900/50 text-purple-300 border border-purple-800/50 transition-colors max-w-[14rem] truncate"
+                                    >
+                                      <Link2 className="w-2.5 h-2.5 shrink-0" />
+                                      <span className="truncate">{doneLinks.length > 1 ? `Done Link ${i + 1}` : 'Done Link'}</span>
+                                    </a>
+                                  ))}
+                                </div>
+                              )}
+                              <DailyLogAttachmentsPreview taskIds={[lt.id]} taskAttachments={taskAttachments} />
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
-
-                    <DailyLogAttachmentsPreview
-                      taskIds={linkedTasksList.map((lt) => lt.id)}
-                      taskAttachments={taskAttachments}
-                    />
                   </div>
                 );
               })}

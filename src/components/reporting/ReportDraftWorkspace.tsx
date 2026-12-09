@@ -29,6 +29,7 @@ import { getReportClientServiceLock, isCreativeReportSubject } from '../../lib/r
 import { extractLinks, URL_RE } from '../../lib/textLinks';
 import { CLIENT_SERVICES, getClientServices, SERVICE_LABELS } from '../../lib/clientServices';
 import { classifyWorkLogService, classifyWorkLogServiceWithAssignmentFallback } from '../../lib/workLogServiceClassification';
+import { parseDoneLinks } from '../../lib/taskLifecycle';
 import { CampaignSummaryWorkItem, WorkItemGroup, WorkItemGroupGenerationResult, StructuredClientReportGenerationResult, StructuredClientReportResult, formatPeriodLabel } from './ComparisonDisplay';
 import { ReportContentPreview } from './ReportContentPreview';
 
@@ -168,10 +169,26 @@ const ATTACHMENT_LINK_TTL_SECONDS = 60 * 60 * 24 * 30;
 const REPORT_IMAGE_ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml'];
 const REPORT_IMAGE_MAX_BYTES = 52428800;
 
-async function fetchTaskAttachmentLinks(taskIds: string[]): Promise<Map<string, string[]>> {
+// Owner's 2026-12-09 request: a task's Done Link(s) (tasks.done_link — what the employee actually
+// pasted as evidence of finished work, see taskLifecycle.ts) were going completely unseen outside
+// the task's own detail panel: not in the Daily Log review card, and not anywhere in a pulled/
+// generated report (composeInitialReportContent never read done_link at all). Folded in right here,
+// not as a separate section/block, so every caller of this one function — the plain draft composer
+// AND the AI-Summary/Group-similar-entries input path, both of which already route every task's
+// attachment links through this map — picks up Done Links for free, rendered in the exact same
+// place and format as an attachment link (one line directly under that task's own work-log entry).
+// `tasksById` is the component's own already-loaded `tasks` prop (live data, not report_source_items'
+// frozen snapshot) — same "resolve live, never copy/freeze" choice this function already makes for
+// attachments, so a Done Link added after the log was captured still shows up when the report is
+// (re)built.
+async function fetchTaskAttachmentLinks(taskIds: string[], tasksById: Map<string, TaskRecord>): Promise<Map<string, string[]>> {
   const result = new Map<string, string[]>();
   const ids = [...new Set(taskIds.filter(Boolean))];
   if (!ids.length) return result;
+  ids.forEach((taskId) => {
+    const doneLinks = parseDoneLinks(tasksById.get(taskId)?.done_link);
+    if (doneLinks.length) result.set(taskId, [...(result.get(taskId) || []), ...doneLinks]);
+  });
   const { data, error } = await supabaseRaw.from('task_attachments').select('task_id, storage_path').in('task_id', ids);
   if (error || !data) return result;
   const attachments = data as TaskAttachmentRecord[];
@@ -583,6 +600,9 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
     : null;
   const names = useMemo(() => new Map(users.map((user) => [user.id, user.name])), [users]);
   const usersById = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
+  // Live lookup for fetchTaskAttachmentLinks' Done Link resolution — see that function's own
+  // comment for why this must be the live `tasks` prop, not a frozen report_source_items snapshot.
+  const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
   // Drives the PDF-by-service grouping (renderWorkLogSection) — undefined for an employee-scope
   // report (see WorkLogServiceGrouping's own comment for why) or if the picked client can't be
   // found (e.g. a stale/deleted id), in which case the work-log section just renders flat, exactly
@@ -724,7 +744,7 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
     groups?: WorkItemGroup[]
   ): Promise<{ items: CampaignSummaryWorkItem[]; groups: WorkItemGroup[] }> => {
     const logSources = sourceList.filter((source) => source.source_kind === 'daily_log');
-    const attachmentLinksByTask = await fetchTaskAttachmentLinks(logSources.flatMap(linkedTaskIdsOf));
+    const attachmentLinksByTask = await fetchTaskAttachmentLinks(logSources.flatMap(linkedTaskIdsOf), tasksById);
     const logsById = new Map(logSources.map((source) => [source.source_id, source]));
 
     const effectiveGroups: WorkItemGroup[] = groups && groups.length
@@ -761,7 +781,8 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       if (!manifest) return;
       setPreviewManifest(manifest);
       const attachmentLinksByTask = await fetchTaskAttachmentLinks(
-        manifest.sources.filter((source) => source.source_kind === 'daily_log').flatMap(linkedTaskIdsOf)
+        manifest.sources.filter((source) => source.source_kind === 'daily_log').flatMap(linkedTaskIdsOf),
+        tasksById
       );
       setDraftText(composeManifestContent(manifest, creatorNote, names, !!selectedSubject && isCreativeReportSubject(selectedSubject), attachmentLinksByTask, undefined, workLogServiceGrouping, effectiveScopeType === 'employee'));
       setActiveWorkLogGroups(undefined);
@@ -1254,7 +1275,7 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       const manifest = await fetchSourceManifest();
       if (!manifest) return;
       const logSources = manifest.sources.filter((source) => source.source_kind === 'daily_log');
-      const attachmentLinksByTask = await fetchTaskAttachmentLinks(logSources.flatMap(linkedTaskIdsOf));
+      const attachmentLinksByTask = await fetchTaskAttachmentLinks(logSources.flatMap(linkedTaskIdsOf), tasksById);
       const creativeSubject = !!selectedSubject && isCreativeReportSubject(selectedSubject);
       if (!logSources.length) {
         setPreviewManifest(manifest);
@@ -1311,7 +1332,8 @@ export const ReportDraftWorkspace: React.FC<Props> = ({
       const manifest = await fetchSourceManifest();
       if (!manifest) return;
       const attachmentLinksByTask = await fetchTaskAttachmentLinks(
-        manifest.sources.filter((source) => source.source_kind === 'daily_log').flatMap(linkedTaskIdsOf)
+        manifest.sources.filter((source) => source.source_kind === 'daily_log').flatMap(linkedTaskIdsOf),
+        tasksById
       );
       const creativeSubject = !!selectedSubject && isCreativeReportSubject(selectedSubject);
       setDraftTextWithUndo(
