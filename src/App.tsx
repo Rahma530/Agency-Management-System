@@ -164,6 +164,7 @@ import {
   setTaskAssignees as persistTaskAssignees,
   setTaskPlatforms as persistTaskPlatforms,
 } from './lib/taskOperations';
+import { withResultRetry } from './lib/retry';
 import {
   clearTaskCreateRecovery,
   readTaskCreateRecovery,
@@ -7834,9 +7835,9 @@ export default function App() {
     const meetingId = `mtg-${Date.now().toString().slice(-4)}`;
     const storagePath = buildMeetingRecordingStoragePath(clientId, meetingId, file.name);
 
-    const { error: uploadError } = await supabase.storage
-      .from('meeting-recordings')
-      .upload(storagePath, file, { contentType: file.type });
+    const { error: uploadError } = await withResultRetry(() =>
+      supabase.storage.from('meeting-recordings').upload(storagePath, file, { contentType: file.type })
+    );
     if (uploadError) {
       console.error('Supabase meeting recording upload error:', uploadError);
       throw uploadError;
@@ -7898,9 +7899,9 @@ export default function App() {
     const contractId = `ctr-${Date.now().toString().slice(-4)}`;
     const storagePath = buildClientContractStoragePath(clientId, contractId, file.name);
 
-    const { error: uploadError } = await supabase.storage
-      .from('client-contracts')
-      .upload(storagePath, file, { contentType: file.type });
+    const { error: uploadError } = await withResultRetry(() =>
+      supabase.storage.from('client-contracts').upload(storagePath, file, { contentType: file.type })
+    );
     if (uploadError) {
       console.error('Supabase contract upload error:', uploadError);
       throw uploadError;
@@ -7967,20 +7968,22 @@ export default function App() {
       input.transferScreenshot.name
     );
 
-    const { error: screenshotUploadError } = await supabase.storage
-      .from('client-renewal-payments')
-      .upload(screenshotPath, input.transferScreenshot, { contentType: input.transferScreenshot.type });
+    const { error: screenshotUploadError } = await withResultRetry(() =>
+      supabase.storage.from('client-renewal-payments').upload(screenshotPath, input.transferScreenshot, { contentType: input.transferScreenshot.type })
+    );
     if (screenshotUploadError) {
       console.error('Supabase renewal-payment screenshot upload error:', screenshotUploadError);
       throw screenshotUploadError;
     }
 
     let contractPath: string | null = null;
-    if (input.newContract) {
-      contractPath = buildClientRenewalPaymentStoragePath(clientId, paymentId, 'contract', input.newContract.name);
-      const { error: contractUploadError } = await supabase.storage
-        .from('client-renewal-payments')
-        .upload(contractPath, input.newContract, { contentType: input.newContract.type });
+    const newContractFile = input.newContract;
+    if (newContractFile) {
+      contractPath = buildClientRenewalPaymentStoragePath(clientId, paymentId, 'contract', newContractFile.name);
+      const uploadPath = contractPath;
+      const { error: contractUploadError } = await withResultRetry(() =>
+        supabase.storage.from('client-renewal-payments').upload(uploadPath, newContractFile, { contentType: newContractFile.type })
+      );
       if (contractUploadError) {
         console.error('Supabase renewal-payment contract upload error:', contractUploadError);
         // Clean up the screenshot already uploaded above rather than leaving an orphaned object
@@ -8091,9 +8094,9 @@ export default function App() {
       input.transferScreenshot.name
     );
 
-    const { error: screenshotUploadError } = await supabase.storage
-      .from('client-renewal-payments')
-      .upload(screenshotPath, input.transferScreenshot, { contentType: input.transferScreenshot.type });
+    const { error: screenshotUploadError } = await withResultRetry(() =>
+      supabase.storage.from('client-renewal-payments').upload(screenshotPath, input.transferScreenshot, { contentType: input.transferScreenshot.type })
+    );
     if (screenshotUploadError) {
       console.error('Supabase renewal-installment screenshot upload error:', screenshotUploadError);
       throw screenshotUploadError;
@@ -8161,17 +8164,19 @@ export default function App() {
     }
 
     let screenshotPath: string | null = null;
-    if (patch.transferScreenshot) {
+    const renewalEventScreenshotFile = patch.transferScreenshot;
+    if (renewalEventScreenshotFile) {
       const existingEvent = clientRenewalEvents.find((e) => e.id === eventId);
       screenshotPath = buildClientRenewalPaymentStoragePath(
         existingEvent?.client_id || eventId,
         eventId,
         'screenshot',
-        patch.transferScreenshot.name
+        renewalEventScreenshotFile.name
       );
-      const { error: uploadError } = await supabase.storage
-        .from('client-renewal-payments')
-        .upload(screenshotPath, patch.transferScreenshot, { contentType: patch.transferScreenshot.type, upsert: true });
+      const uploadPath = screenshotPath;
+      const { error: uploadError } = await withResultRetry(() =>
+        supabase.storage.from('client-renewal-payments').upload(uploadPath, renewalEventScreenshotFile, { contentType: renewalEventScreenshotFile.type, upsert: true })
+      );
       if (uploadError) {
         console.error('Supabase renewal-event screenshot upload error:', uploadError);
         throw uploadError;
@@ -8280,16 +8285,18 @@ export default function App() {
     }
 
     let screenshotPath: string | null = null;
-    if (patch.transferScreenshot) {
+    const paymentScreenshotFile = patch.transferScreenshot;
+    if (paymentScreenshotFile) {
       screenshotPath = buildClientRenewalPaymentStoragePath(
         clientRenewalPayments.find((p) => p.id === paymentId)?.client_id || paymentId,
         paymentId,
         'screenshot',
-        patch.transferScreenshot.name
+        paymentScreenshotFile.name
       );
-      const { error: uploadError } = await supabase.storage
-        .from('client-renewal-payments')
-        .upload(screenshotPath, patch.transferScreenshot, { contentType: patch.transferScreenshot.type, upsert: true });
+      const uploadPath = screenshotPath;
+      const { error: uploadError } = await withResultRetry(() =>
+        supabase.storage.from('client-renewal-payments').upload(uploadPath, paymentScreenshotFile, { contentType: paymentScreenshotFile.type, upsert: true })
+      );
       if (uploadError) {
         console.error('Supabase renewal-payment screenshot upload error:', uploadError);
         throw uploadError;
@@ -8297,16 +8304,18 @@ export default function App() {
     }
 
     let contractPath: string | null = null;
-    if (patch.newContract) {
+    const paymentContractFile = patch.newContract;
+    if (paymentContractFile) {
       contractPath = buildClientRenewalPaymentStoragePath(
         clientRenewalPayments.find((p) => p.id === paymentId)?.client_id || paymentId,
         paymentId,
         'contract',
-        patch.newContract.name
+        paymentContractFile.name
       );
-      const { error: uploadError } = await supabase.storage
-        .from('client-renewal-payments')
-        .upload(contractPath, patch.newContract, { contentType: patch.newContract.type, upsert: true });
+      const uploadPath = contractPath;
+      const { error: uploadError } = await withResultRetry(() =>
+        supabase.storage.from('client-renewal-payments').upload(uploadPath, paymentContractFile, { contentType: paymentContractFile.type, upsert: true })
+      );
       if (uploadError) {
         console.error('Supabase renewal-payment contract upload error:', uploadError);
         throw uploadError;
@@ -8785,9 +8794,9 @@ export default function App() {
     const attachmentId = `ba-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 6)}`;
     const storagePath = buildBriefAttachmentStoragePath(briefId, attachmentId, file.name);
 
-    const { error: uploadError } = await supabase.storage
-      .from('brief-attachments')
-      .upload(storagePath, file, { contentType: file.type });
+    const { error: uploadError } = await withResultRetry(() =>
+      supabase.storage.from('brief-attachments').upload(storagePath, file, { contentType: file.type })
+    );
     if (uploadError) {
       console.error('Supabase brief attachment upload error:', uploadError);
       throw uploadError;
@@ -8858,9 +8867,9 @@ export default function App() {
     const attachmentId = `dla-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 6)}`;
     const storagePath = buildDailyLogAttachmentStoragePath(dailyLogId, attachmentId, file.name);
 
-    const { error: uploadError } = await supabase.storage
-      .from('daily-log-attachments')
-      .upload(storagePath, file, { contentType: file.type });
+    const { error: uploadError } = await withResultRetry(() =>
+      supabase.storage.from('daily-log-attachments').upload(storagePath, file, { contentType: file.type })
+    );
     if (uploadError) {
       console.error('Supabase daily log attachment upload error:', uploadError);
       throw uploadError;
@@ -8942,9 +8951,9 @@ export default function App() {
     const attachmentId = `cxa-${Date.now().toString().slice(-4)}-${Math.random().toString(36).slice(2, 6)}`;
     const storagePath = buildClientAccessAttachmentStoragePath(clientId, attachmentId, file.name);
 
-    const { error: uploadError } = await supabase.storage
-      .from('client-access-attachments')
-      .upload(storagePath, file, { contentType: file.type });
+    const { error: uploadError } = await withResultRetry(() =>
+      supabase.storage.from('client-access-attachments').upload(storagePath, file, { contentType: file.type })
+    );
     if (uploadError) {
       console.error('Supabase client access attachment upload error:', uploadError);
       throw uploadError;
@@ -9185,10 +9194,10 @@ export default function App() {
     const storagePath = `${currentUser.id}/${folderDate}/${timestamp}_${safeName}`;
 
     try {
-      const { error: uploadError } = await supabaseRaw.storage
-        .from('chat-attachments')
-        .upload(storagePath, file, { contentType: file.type });
-        
+      const { error: uploadError } = await withResultRetry(() =>
+        supabaseRaw.storage.from('chat-attachments').upload(storagePath, file, { contentType: file.type })
+      );
+
       if (uploadError) {
         console.error('Supabase chat attachment upload error:', uploadError);
         throw uploadError;
