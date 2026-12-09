@@ -1692,6 +1692,14 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     [platforms]
   );
   const platformsById = useMemo(() => new Map(platforms.map((p) => [p.id, p])), [platforms]);
+  // O(1) id -> record lookups for the two lists every task row needs (name/role, client name).
+  // Replaces repeated `taskDirectoryUsers.find(...)` / `clients.find(...)` calls that were each
+  // an O(m) linear scan — done once per render per row, this used to mean O(tasks x users) and
+  // O(tasks x clients) work on every re-render (filter toggles, hover, etc.), not just on first
+  // load. A Map lookup is O(1) regardless of list size, so this scales correctly as either list
+  // grows, matching the "assume large-scale usage" rule for new/changed code in this project.
+  const usersById = useMemo(() => new Map(taskDirectoryUsers.map((u) => [u.id, u])), [taskDirectoryUsers]);
+  const clientsById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
   // Edit form's own option list: active platforms, plus any platform the task is currently
   // tagged with even if it's since been deactivated — same "never silently drop it" rule
   // editTaskTypeOptions applies to a task's current (possibly retired) task_type.
@@ -1723,14 +1731,14 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     if (visibilityScope === 'my_team' && currentUser?.team) {
       return topLevelTasks.filter((t) => {
         if (t.team === currentUser.team) return true;
-        const creatorTeam = taskDirectoryUsers.find((u) => u.id === t.created_by)?.team;
+        const creatorTeam = usersById.get(t.created_by)?.team;
         if (creatorTeam === currentUser.team) return true;
         return (taskAssigneeIdsByTask.get(t.id) || [])
-          .some((id) => taskDirectoryUsers.find((u) => u.id === id)?.team === currentUser.team);
+          .some((id) => usersById.get(id)?.team === currentUser.team);
       });
     }
     return topLevelTasks;
-  }, [topLevelTasks, visibilityScope, currentUserId, currentUser, taskAssigneeIdsByTask, taskDirectoryUsers]);
+  }, [topLevelTasks, visibilityScope, currentUserId, currentUser, taskAssigneeIdsByTask, usersById]);
 
   // Capacity utilization based on active operational users
   const capacityUtilization = useMemo(() => {
@@ -1749,7 +1757,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     return userVisibleTasks.filter((t) => {
       const assigneeIds = taskAssigneeIdsByTask.get(t.id) || [];
       const assignees = assigneeIds
-        .map((id) => taskDirectoryUsers.find((user) => user.id === id))
+        .map((id) => usersById.get(id))
         .filter((user): user is UserRecord => !!user);
 
       // Quick filter
@@ -1811,7 +1819,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       // Search query
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase();
-        const client = clients.find((c) => c.id === t.client_id);
+        const client = clientsById.get(t.client_id);
         const matchTitle = t.title.toLowerCase().includes(query);
         const matchDesc = t.description ? t.description.toLowerCase().includes(query) : false;
         const matchClient = client ? client.name.toLowerCase().includes(query) : false;
@@ -1834,8 +1842,8 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
     selectedAssigneeIds,
     selectedPlatformIds,
     searchQuery,
-    clients,
-    taskDirectoryUsers,
+    clientsById,
+    usersById,
     taskAssigneeIdsByTask,
     taskPlatformIdsByTask,
     currentUserId,
@@ -1872,11 +1880,11 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       case 'title':
         return task.title.toLowerCase();
       case 'client':
-        return clients.find((c) => c.id === task.client_id)?.name.toLowerCase() || null;
+        return clientsById.get(task.client_id)?.name.toLowerCase() || null;
       case 'assignee': {
         const firstAssigneeId = (taskAssigneeIdsByTask.get(task.id) || [])[0];
         if (!firstAssigneeId) return null;
-        return taskDirectoryUsers.find((u) => u.id === firstAssigneeId)?.name.toLowerCase() || null;
+        return usersById.get(firstAssigneeId)?.name.toLowerCase() || null;
       }
       case 'team':
         return task.team ? task.team.toLowerCase() : null;
@@ -1944,7 +1952,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       if (bOrder != null) return -1;
       return taskSortOrder === 'newest' ? withDate(b) - withDate(a) : withDate(a) - withDate(b);
     });
-  }, [filteredTasks, taskSortOrder, columnSort, clients, taskAssigneeIdsByTask, taskDirectoryUsers]);
+  }, [filteredTasks, taskSortOrder, columnSort, clientsById, taskAssigneeIdsByTask, usersById]);
 
   // Column-header click handler (Table view) — same field clicked again flips direction; a
   // different field switches to it at its own natural default direction (see
@@ -3154,15 +3162,15 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
               (() => {
                 const subtasks = tasks.filter((t) => t.parent_task_id === draggingTask.id);
                 const assigneeNames = (taskAssigneeIdsByTask.get(draggingTask.id) || [])
-                  .map((id) => taskDirectoryUsers.find((user) => user.id === id)?.name || 'Unknown employee');
-                const creatorName = taskDirectoryUsers.find((user) => user.id === draggingTask.created_by)?.name || 'Unknown';
+                  .map((id) => usersById.get(id)?.name || 'Unknown employee');
+                const creatorName = usersById.get(draggingTask.created_by)?.name || 'Unknown';
                 const platformNames = (taskPlatformIdsByTask.get(draggingTask.id) || [])
                   .map((id) => platformsById.get(id)?.name)
                   .filter((name): name is string => !!name);
                 return (
                   <KanbanTaskCardContent
                     task={draggingTask}
-                    client={clients.find((c) => c.id === draggingTask.client_id)}
+                    client={clientsById.get(draggingTask.client_id)}
                     assigneeNames={assigneeNames}
                     platformNames={platformNames}
                     creatorName={creatorName}
@@ -3234,9 +3242,14 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                   </tr>
                 ) : (
                   sortedTasks.map((task) => {
-                    const client = clients.find((c) => c.id === task.client_id);
+                    // O(1) per lookup via usersById/clientsById (Maps built once above) instead of
+                    // the previous `.find()` linear scans — this block runs once per visible task
+                    // on every render, so the old version cost O(tasks x users/clients) on every
+                    // re-render (filter/selection changes, not just first load); this is the fix
+                    // for "Task Board data takes longer than it should to appear" (2026-12-09).
+                    const client = clientsById.get(task.client_id);
                     const assigneeNames = (taskAssigneeIdsByTask.get(task.id) || [])
-                      .map((id) => taskDirectoryUsers.find((user) => user.id === id)?.name || 'Unknown employee');
+                      .map((id) => usersById.get(id)?.name || 'Unknown employee');
                     const primaryAssigneeName = assigneeNames[0];
                     const platformNames = (taskPlatformIdsByTask.get(task.id) || [])
                       .map((id) => platformsById.get(id)?.name)
@@ -3372,7 +3385,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                         <td className="p-3.5 text-center font-mono text-stone-400">
                           {task.created_at ? task.created_at.split('T')[0] : '—'}
                           <span className="block text-[9px] text-stone-500 font-sans">
-                            {taskDirectoryUsers.find((user) => user.id === task.created_by)?.name || 'Unknown'}
+                            {usersById.get(task.created_by)?.name || 'Unknown'}
                           </span>
                         </td>
                         <td className="p-3.5 text-center font-mono">
@@ -3716,7 +3729,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                   disabled={isBulkRunning || !onUpdateTask || (!bulkMoveClientId && !bulkMoveTeam)}
                   onClick={() => {
                     const parts = [
-                      bulkMoveClientId ? `client to "${clients.find((c) => c.id === bulkMoveClientId)?.name}"` : null,
+                      bulkMoveClientId ? `client to "${clientsById.get(bulkMoveClientId)?.name}"` : null,
                       bulkMoveTeam ? `team to "${bulkMoveTeam}"` : null,
                     ].filter(Boolean);
                     setBulkConfirm({
@@ -3893,7 +3906,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 <div className="flex items-center gap-2">
                   <Building2 className="w-4 h-4 text-purple-400" />
                   <span className="text-xs font-bold text-white">
-                    {clients.find((c) => c.id === selectedTaskDetails.client_id)?.name || 'Unassigned'}
+                    {clientsById.get(selectedTaskDetails.client_id)?.name || 'Unassigned'}
                   </span>
                 </div>
               </div>
@@ -3906,7 +3919,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 <div className="flex items-center gap-2">
                   <User className="w-4 h-4 text-purple-400" />
                   <span className="text-xs font-bold text-white">
-                    {taskDirectoryUsers.find((user) => user.id === selectedTaskDetails.created_by)?.name || 'Unknown'}
+                    {usersById.get(selectedTaskDetails.created_by)?.name || 'Unknown'}
                   </span>
                   <span className="text-[10px] text-stone-500">
                     · {selectedTaskDetails.created_at ? selectedTaskDetails.created_at.split('T')[0] : '—'}
@@ -3951,13 +3964,13 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                             );
                             const addedById = assigneeRow?.added_by ?? null;
                             const addedByName = addedById
-                              ? taskDirectoryUsers.find((user) => user.id === addedById)?.name || 'Unknown'
+                              ? usersById.get(addedById)?.name || 'Unknown'
                               : '—';
                             const assignedAtDate = assigneeRow?.created_at ? assigneeRow.created_at.split('T')[0] : '—';
                             return (
                               <span key={id} className="flex flex-col gap-0.5">
                                 <span className="flex items-center gap-1 rounded-full bg-purple-900/40 px-2 py-0.5 text-[10px] font-semibold text-purple-200">
-                                  {taskDirectoryUsers.find((user) => user.id === id)?.name || 'Unknown employee'}
+                                  {usersById.get(id)?.name || 'Unknown employee'}
                                   {isCreatorChip && <span className="text-purple-400">(creator)</span>}
                                   {removable && (
                                     <button
@@ -4047,7 +4060,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                   selectedTaskDetails.id,
                   taskAssignees,
                   selectedTaskDetails.assigned_to
-                ).map((id) => taskDirectoryUsers.find((user) => user.id === id)?.role)}
+                ).map((id) => usersById.get(id)?.role)}
                 briefs={briefs}
                 briefFieldSchemas={briefFieldSchemas}
               clients={clients}
@@ -4389,7 +4402,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                 </label>
                 {addSubtaskParent ? (
                   <div className="w-full rounded-xl border border-stone-800 bg-stone-900 px-3 py-2 text-xs text-white opacity-70">
-                    {clients.find((client) => client.id === addSubtaskParent.client_id)?.name || addSubtaskParent.client_id}
+                    {clientsById.get(addSubtaskParent.client_id)?.name || addSubtaskParent.client_id}
                   </div>
                 ) : (
                   <SearchableMultiSelect
