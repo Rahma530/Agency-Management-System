@@ -1,4 +1,4 @@
-# Agency Management System (AMS / KMS)
+# Kesra Management System (KMS)
 
 A full operations platform for a digital marketing agency: client lifecycle (onboarding through
 renewal), task and brief workflows for every production team, daily work logging, performance and
