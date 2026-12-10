@@ -163,6 +163,22 @@ export const fetchTaskAssignees = async (): Promise<TaskAssigneeRecord[]> => {
   return data || [];
 };
 
+// Scoped counterpart to fetchTaskAssignees() above, for call sites that only just created or
+// touched a small, known set of tasks (e.g. handleCreateTask's post-save display refresh) and do
+// not need -- and should not pay the RLS cost of re-evaluating -- every row in the whole table.
+// Not paginated: `.in('task_id', ...)` already narrows this to a known-small, bounded set (per
+// supabase.ts's own fetchAllRows comment on when pagination is/isn't needed), unlike
+// fetchTaskAssignees()'s unbounded full-table scan.
+export const fetchTaskAssigneesForTasks = async (taskIds: string[]): Promise<TaskAssigneeRecord[]> => {
+  if (taskIds.length === 0) return [];
+  const { data, error } = await supabaseRaw
+    .from('task_assignees')
+    .select('*')
+    .in('task_id', taskIds);
+  throwIfError(error, 'Unable to load task assignees.');
+  return (data as TaskAssigneeRecord[] | null) || [];
+};
+
 export const setTaskAssignees = async (taskId: string, userIds: string[]): Promise<void> => {
   const { error } = await supabaseRaw.rpc('set_task_assignees', {
     p_task_id: taskId,
@@ -244,6 +260,19 @@ export const fetchTaskPlatformLinks = async (): Promise<TaskPlatformLinkRecord[]
   );
   throwIfError(error, 'Unable to load task platforms.');
   return data || [];
+};
+
+// Scoped counterpart to fetchTaskPlatformLinks() above -- same reasoning as
+// fetchTaskAssigneesForTasks() above fetchTaskAssignees(): bounded by `.in('task_id', ...)`, no
+// pagination needed.
+export const fetchTaskPlatformLinksForTasks = async (taskIds: string[]): Promise<TaskPlatformLinkRecord[]> => {
+  if (taskIds.length === 0) return [];
+  const { data, error } = await supabaseRaw
+    .from('task_platform_links')
+    .select('*')
+    .in('task_id', taskIds);
+  throwIfError(error, 'Unable to load task platforms.');
+  return (data as TaskPlatformLinkRecord[] | null) || [];
 };
 
 export const setTaskPlatforms = async (taskId: string, platformIds: string[]): Promise<void> => {
