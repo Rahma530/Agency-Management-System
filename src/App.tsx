@@ -153,7 +153,9 @@ import {
   deleteTaskAttachmentReference,
   deleteTasks,
   fetchTaskAssignees,
+  fetchTaskAssigneesForTasks,
   fetchTaskPlatformLinks,
+  fetchTaskPlatformLinksForTasks,
   fetchTeamTaskActivityFeed,
   getCapacitySnapshot,
   getServerToday,
@@ -6856,9 +6858,23 @@ export default function App() {
       failedClients: batchResult.failures.map((failure) => ({ clientId: failure.clientId, message: failure.message })),
     }));
 
+    // Scoped to just the copies this call created (fetchTaskAssigneesForTasks/
+    // fetchTaskPlatformLinksForTasks), not a full-table refetch -- handleCreateTask only ever
+    // needs these new rows' own assignees/platforms, and re-evaluating RLS over the entire
+    // task_assignees/task_platform_links tables on every single Create was confirmed (2026-12-10)
+    // to be the dominant cost behind "assignees/platforms could not be refreshed: canceling
+    // statement due to statement timeout" under concurrent load. The merge below keeps every
+    // other task's already-loaded rows untouched and only replaces/adds rows for this batch's
+    // task IDs.
+    const persistedTaskIds = persistedTasks.map((task) => task.id);
+
     let assigneeRefreshError: string | null = null;
     try {
-      setTaskAssignees(await fetchTaskAssignees());
+      const freshAssignees = await fetchTaskAssigneesForTasks(persistedTaskIds);
+      setTaskAssignees((previous) => [
+        ...freshAssignees,
+        ...previous.filter((row) => !persistedTaskIds.includes(row.task_id)),
+      ]);
       markSelfWrite('task_assignees');
     } catch (refreshError) {
       assigneeRefreshError = refreshError instanceof Error ? refreshError.message : 'Unknown Supabase error.';
@@ -6868,7 +6884,11 @@ export default function App() {
     // batchResult.failures below); this only refreshes the local display state.
     let platformRefreshError: string | null = null;
     try {
-      setTaskPlatformLinks(await fetchTaskPlatformLinks());
+      const freshPlatformLinks = await fetchTaskPlatformLinksForTasks(persistedTaskIds);
+      setTaskPlatformLinks((previous) => [
+        ...freshPlatformLinks,
+        ...previous.filter((row) => !persistedTaskIds.includes(row.task_id)),
+      ]);
       markSelfWrite('task_platform_links');
     } catch (refreshError) {
       platformRefreshError = refreshError instanceof Error ? refreshError.message : 'Unknown Supabase error.';
