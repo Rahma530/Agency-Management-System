@@ -6710,7 +6710,15 @@ export default function App() {
       if (requestedAssigneeIds) {
         await persistTaskAssignees(taskId, requestedAssigneeIds);
         persistedAnyChange = true;
-        setTaskAssignees(await fetchTaskAssignees());
+        // Scoped to this one task (fetchTaskAssigneesForTasks), not a full-table refetch -- see
+        // handleCreateTask's own comment on fetchTaskAssigneesForTasks above for why: editing a
+        // single task's assignees never needs every other task's already-loaded rows re-fetched
+        // and re-evaluated under RLS.
+        const freshAssignees = await fetchTaskAssigneesForTasks([taskId]);
+        setTaskAssignees((previous) => [
+          ...freshAssignees,
+          ...previous.filter((row) => row.task_id !== taskId),
+        ]);
         markSelfWrite('task_assignees');
         const { data: refreshedTask, error: refreshError } = await supabaseRaw
           .from('tasks')
@@ -6727,7 +6735,12 @@ export default function App() {
       if (platformIds !== undefined) {
         await persistTaskPlatforms(taskId, platformIds);
         persistedAnyChange = true;
-        setTaskPlatformLinks(await fetchTaskPlatformLinks());
+        // Same scoping as the assignees branch just above.
+        const freshPlatformLinks = await fetchTaskPlatformLinksForTasks([taskId]);
+        setTaskPlatformLinks((previous) => [
+          ...freshPlatformLinks,
+          ...previous.filter((row) => row.task_id !== taskId),
+        ]);
         markSelfWrite('task_platform_links');
       }
 
@@ -7203,9 +7216,22 @@ export default function App() {
       markSelfWrite('tasks');
     }
 
-    setTaskAssignees(await fetchTaskAssignees());
+    // Scoped to just the copies this call created (idMap's values -- one per duplicated task,
+    // several when includeSubtasks duplicates a whole subtree), not a full-table refetch -- same
+    // reasoning as handleCreateTask's own fetchTaskAssigneesForTasks/fetchTaskPlatformLinksForTasks
+    // comment above.
+    const duplicatedTaskIds = Array.from(idMap.values());
+    const freshAssignees = await fetchTaskAssigneesForTasks(duplicatedTaskIds);
+    setTaskAssignees((previous) => [
+      ...freshAssignees,
+      ...previous.filter((row) => !duplicatedTaskIds.includes(row.task_id)),
+    ]);
     markSelfWrite('task_assignees');
-    setTaskPlatformLinks(await fetchTaskPlatformLinks());
+    const freshPlatformLinks = await fetchTaskPlatformLinksForTasks(duplicatedTaskIds);
+    setTaskPlatformLinks((previous) => [
+      ...freshPlatformLinks,
+      ...previous.filter((row) => !duplicatedTaskIds.includes(row.task_id)),
+    ]);
     markSelfWrite('task_platform_links');
     await logActivity('create', 'task', idMap.get(taskId) || taskId, `Duplicate of: ${sourceTask.title}`);
   };
@@ -7250,9 +7276,19 @@ export default function App() {
     // Same same-row-twice race as handleDuplicateTask just above — see its own comment.
     setTasks((prev) => (prev.some((t) => t.id === newTask.id) ? prev : [newTask, ...prev]));
     markSelfWrite('tasks');
-    setTaskAssignees(await fetchTaskAssignees());
+    // Scoped to just the new subtask (same reasoning as handleCreateTask/handleDuplicateTask
+    // above), not a full-table refetch.
+    const freshAssignees = await fetchTaskAssigneesForTasks([newTask.id]);
+    setTaskAssignees((previous) => [
+      ...freshAssignees,
+      ...previous.filter((row) => row.task_id !== newTask.id),
+    ]);
     markSelfWrite('task_assignees');
-    setTaskPlatformLinks(await fetchTaskPlatformLinks());
+    const freshPlatformLinks = await fetchTaskPlatformLinksForTasks([newTask.id]);
+    setTaskPlatformLinks((previous) => [
+      ...freshPlatformLinks,
+      ...previous.filter((row) => row.task_id !== newTask.id),
+    ]);
     markSelfWrite('task_platform_links');
     await logActivity('create', 'task', newTask.id, `Edit subtask of: ${task.title}`);
   };
