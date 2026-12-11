@@ -292,6 +292,9 @@ cp .env.example .env.local
 
 ## Database (Supabase) setup
 
+For a full table-by-table reference (columns, constraints, indexes, RLS policies, storage
+buckets, and database functions), see [`docs/DATABASE_SCHEMA.md`](docs/DATABASE_SCHEMA.md).
+
 1. Create a new Supabase project.
 2. Apply every file in `supabase/migrations/` **in filename (timestamp) order**, via the Supabase
    SQL Editor or the Supabase CLI. There are 300+ migrations — applying them in order matters, since
