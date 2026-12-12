@@ -91,7 +91,7 @@ import {
 } from '../lib/taskLifecycle';
 import { getTodayStr, isTaskOverdueForAssignee } from '../lib/employeeWork';
 import { getAllowedEmployeeRolesUnderRLS } from '../lib/supabase';
-import { getOperationalTeams, fetchAssignableEmployees } from '../lib/departmentStaffing';
+import { getOperationalTeams, getCombinedDepartmentTeams, fetchAssignableEmployees } from '../lib/departmentStaffing';
 import {
   MAX_BULK_TASKS,
   runBulkTaskAction,
@@ -1222,10 +1222,28 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       const existing = taskDirectoryUsers.find((user) => user.id === id);
       if (existing && !options.has(id)) options.set(id, existing);
     });
-    return [...options.values()].filter(
+    const filtered = [...options.values()].filter(
       (user) => user.role !== 'executive' && user.role !== 'head_of_technical'
     );
-  }, [newTeamAssignees, newAssigneeIds, taskDirectoryUsers]);
+    // Cluster same-team assignees together instead of leaving them interleaved (2026-12-12 fix:
+    // selecting "Creative & Design" pulls from its combined Video Production pool too — without
+    // this, video editors and designers show mixed into one undifferentiated list). Order follows
+    // getCombinedDepartmentTeams()[newTeam] (primary team first, then its combined sibling(s));
+    // an assignee whose team isn't part of that list (a leftover from a prior Team change on this
+    // task, or no team at all) sorts after, grouped by its own team/role value. The group label fed
+    // to SearchableMultiSelect below is this same team/role value, so the header above each
+    // cluster always matches what the sort grouped by.
+    const teamOrder = getCombinedDepartmentTeams()[newTeam] || [newTeam];
+    const groupKey = (user: AssignableEmployee | UserRecord) => user.team || user.role;
+    const rank = (user: AssignableEmployee | UserRecord) => {
+      const idx = user.team ? teamOrder.indexOf(user.team) : -1;
+      return idx === -1 ? teamOrder.length : idx;
+    };
+    return [...filtered].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      return diff !== 0 ? diff : groupKey(a).localeCompare(groupKey(b));
+    });
+  }, [newTeamAssignees, newAssigneeIds, taskDirectoryUsers, newTeam]);
   const newAssigneeRoles = newAssigneeOptions
     .filter((u) => newAssigneeIds.includes(u.id))
     .map((u) => u.role);
@@ -1359,10 +1377,21 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       const existing = taskDirectoryUsers.find((user) => user.id === id);
       if (existing && !options.has(id)) options.set(id, existing);
     });
-    return [...options.values()].filter(
+    const filtered = [...options.values()].filter(
       (user) => user.role !== 'executive' && user.role !== 'head_of_technical'
     );
-  }, [editTeamAssignees, editAssigneeIds, taskDirectoryUsers]);
+    // Same clustering as newAssigneeOptions above, keyed off editTeam instead of newTeam.
+    const teamOrder = getCombinedDepartmentTeams()[editTeam] || [editTeam];
+    const groupKey = (user: AssignableEmployee | UserRecord) => user.team || user.role;
+    const rank = (user: AssignableEmployee | UserRecord) => {
+      const idx = user.team ? teamOrder.indexOf(user.team) : -1;
+      return idx === -1 ? teamOrder.length : idx;
+    };
+    return [...filtered].sort((a, b) => {
+      const diff = rank(a) - rank(b);
+      return diff !== 0 ? diff : groupKey(a).localeCompare(groupKey(b));
+    });
+  }, [editTeamAssignees, editAssigneeIds, taskDirectoryUsers, editTeam]);
   const editAssigneeRoles = editAssigneeOptions
     .filter((u) => editAssigneeIds.includes(u.id))
     .map((u) => u.role);
@@ -4478,6 +4507,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                       label: user.name,
                       sublabel: user.team || user.role,
                       badge: capacityIndicator(user),
+                      group: user.team || user.role,
                     }))}
                     selectedIds={newAssigneeIds}
                     onChange={setNewAssigneeIds}
@@ -4854,6 +4884,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                         ? `${user.team || user.role} · creator`
                         : (user.team || user.role),
                       badge: capacityIndicator(user),
+                      group: user.team || user.role,
                     }))}
                     selectedIds={editAssigneeIds}
                     onChange={setEditAssigneeIds}
