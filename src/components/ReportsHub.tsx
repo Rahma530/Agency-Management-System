@@ -87,6 +87,10 @@ interface ReportsHubProps {
   onEnsureDailyLogsSince?: (sinceIso: string) => void;
   onEnsureAllDailyLogsLoaded?: () => void;
   onEnsureExtraNotesSince?: (sinceIso: string) => void;
+  // Same backfill contract, for reports/client_comparisons — see App.tsx's ensureReportsSince/
+  // ensureClientComparisonsSince (2026-12-12, replacing their earlier flat row cap).
+  onEnsureReportsSince?: (sinceIso: string) => void;
+  onEnsureClientComparisonsSince?: (sinceIso: string) => void;
   onGenerateComparison: (
     scope: ReportScope,
     mode: ReportMode,
@@ -149,6 +153,8 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
   onEnsureDailyLogsSince,
   onEnsureAllDailyLogsLoaded,
   onEnsureExtraNotesSince,
+  onEnsureReportsSince,
+  onEnsureClientComparisonsSince,
   onGenerateComparison,
   onGenerateReport,
   onGenerateAiSummary,
@@ -501,7 +507,12 @@ export const ReportsHub: React.FC<ReportsHubProps> = ({
   useEffect(() => {
     onEnsureDailyLogsSince?.(periodStart);
     onEnsureExtraNotesSince?.(periodStart);
-  }, [periodStart, onEnsureDailyLogsSince, onEnsureExtraNotesSince]);
+    // reports/client_comparisons got the same windowed-load treatment on 2026-12-12 (see
+    // App.tsx's refreshReports/refreshClientComparisons) — same trigger, same reasoning: this
+    // hub is the one place a custom period can legitimately reach outside the loaded window.
+    onEnsureReportsSince?.(periodStart);
+    onEnsureClientComparisonsSince?.(periodStart);
+  }, [periodStart, onEnsureDailyLogsSince, onEnsureExtraNotesSince, onEnsureReportsSince, onEnsureClientComparisonsSince]);
 
   useEffect(() => {
     if (dailyLogAllDates) {

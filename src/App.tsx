@@ -759,6 +759,13 @@ export default function App() {
   const dailyLogsFullyLoadedRef = useRef(false);
   const extraNotesWindowStartRef = useRef<string>('');
   const extraNotesFullyLoadedRef = useRef(false);
+  // 2026-12-12: reports/client_comparisons replaced a flat row cap with this same windowed-load
+  // pattern once real production data showed the cap alone wasn't enough — see refreshReports's
+  // own comment.
+  const reportsWindowStartRef = useRef<string>('');
+  const reportsFullyLoadedRef = useRef(false);
+  const clientComparisonsWindowStartRef = useRef<string>('');
+  const clientComparisonsFullyLoadedRef = useRef(false);
   // Same *WindowStartRef scheme, for the Closed task-board column only (see
   // fetchTasksWindowed/fetchClosedTasksInRange in lib/supabase.ts and ensureClosedTasksInRange
   // below) — holds the earliest 'completed_at' date currently covered for CLOSED tasks in state.
@@ -2590,6 +2597,57 @@ export default function App() {
     extraNotesWindowStartRef.current = sinceIso;
   }, []);
 
+  // Same two helpers for reports — ReportsHub's custom-period picker needs this exactly like it
+  // needs dailyLogs/extraNotes backfilled: a report whose period predates the loaded window.
+  const ensureReportsSince = useCallback(async (sinceIso: string): Promise<void> => {
+    if (!isSupabaseConfigured() || reportsFullyLoadedRef.current) return;
+    if (!sinceIso || sinceIso >= reportsWindowStartRef.current) return;
+
+    const gapEnd = new Date(reportsWindowStartRef.current);
+    gapEnd.setDate(gapEnd.getDate() - 1);
+    const gapEndIso = gapEnd.toISOString().slice(0, 10);
+
+    const { data, error } = await fetchRowsInRange<ReportRecord>(
+      supabase, 'reports', 'created_at', sinceIso, gapEndIso
+    );
+    if (error) {
+      console.error('Failed to backfill older reports from Supabase:', error);
+      return;
+    }
+    setReports((current) => {
+      const byId = new Map(current.map((r) => [r.id, r]));
+      for (const r of data || []) byId.set(r.id, r);
+      return Array.from(byId.values());
+    });
+    reportsWindowStartRef.current = sinceIso;
+  }, []);
+
+  // Same pattern for client_comparisons — a report's comparison_id can point outside the loaded
+  // window exactly when the report itself just got backfilled by ensureReportsSince above, so
+  // ReportsHub needs both widened together.
+  const ensureClientComparisonsSince = useCallback(async (sinceIso: string): Promise<void> => {
+    if (!isSupabaseConfigured() || clientComparisonsFullyLoadedRef.current) return;
+    if (!sinceIso || sinceIso >= clientComparisonsWindowStartRef.current) return;
+
+    const gapEnd = new Date(clientComparisonsWindowStartRef.current);
+    gapEnd.setDate(gapEnd.getDate() - 1);
+    const gapEndIso = gapEnd.toISOString().slice(0, 10);
+
+    const { data, error } = await fetchRowsInRange<ClientComparisonRecord>(
+      supabase, 'client_comparisons', 'created_at', sinceIso, gapEndIso
+    );
+    if (error) {
+      console.error('Failed to backfill older client comparisons from Supabase:', error);
+      return;
+    }
+    setClientComparisons((current) => {
+      const byId = new Map(current.map((c) => [c.id, c]));
+      for (const c of data || []) byId.set(c.id, c);
+      return Array.from(byId.values());
+    });
+    clientComparisonsWindowStartRef.current = sinceIso;
+  }, []);
+
   // On-demand backfill for ONE task's comments/attachments — the task_id-keyed counterpart to the
   // date-keyed ensure*Since helpers above. loadData() only bulk-loads threads for tasks still open
   // (see its own comment); this fills in a single closed/archived task's thread the moment its
@@ -3028,32 +3086,27 @@ export default function App() {
     [refreshExtraNotes]
   );
 
-  // 2026-12-12: capped — this used to be a bare select('*') over the whole table, loaded in full
-  // on every login for every employee. `reports` is the table at the center of the
-  // create_report_draft_v2 CPU incident, so of every unbounded table audited it's the one most
-  // likely to already be large and still growing fast. This is a safety cap, not real pagination:
-  // ReportsHub/ClientDashboard/ClientPortalView/etc. all expect the full history for whichever
-  // client they're showing, so an aggressive recent-N cutoff (like notifications' 200) risks
-  // silently hiding an older client's full report archive from their own dashboard. 5,000 rows,
-  // most-recent-first, gives a large safety margin above anything this table holds today while
-  // still bounding worst-case growth — see the matching index in
-  // 20270251000000_reports_insights_safety_indexes.sql. If this cap is ever actually approached,
-  // the real fix is per-client/windowed loading (the same pattern already used for tasks via
-  // fetchTasksWindowed), not a smaller number here.
+  // 2026-12-12: windowed — this used to be a bare select('*') over the whole table (then briefly
+  // a flat 5,000-row cap), loaded in full on every login for every employee. `reports` is the
+  // table at the center of the create_report_draft_v2 CPU incident, and production data already
+  // confirmed a flat cap wasn't a real fix here — still a large, expensive fetch on every login
+  // once a table is genuinely big, cap or no cap. This now follows the exact same windowed-load
+  // pattern already proven for daily_logs/extra_notes/capacity_logs (fetchRowsSince, a
+  // reportsWindowStartRef, and on-demand backfill via ensureReportsSince below for a period
+  // outside the window — wired into ReportsHub's custom-period picker, same as
+  // onEnsureDailyLogsSince/onEnsureExtraNotesSince). This is the realtime/poll-fallback refresh
+  // path, so it must stay inside whatever window is already loaded, not silently widen back out to
+  // the full table on every tick — see fetchTasksWindowed's own comment on the same point.
   const refreshReports = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
-
-    const { data, error } = await supabase
-      .from('reports')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(5000);
+    const sinceIso = reportsWindowStartRef.current || isoDateDaysAgo(RECENT_DATA_WINDOW_DAYS);
+    const { data, error } = await fetchRowsSince<ReportRecord>(supabase, 'reports', 'created_at', sinceIso);
     if (error) {
       console.error('Failed to refresh reports from Supabase:', error);
       return;
     }
 
-    setReports((data as ReportRecord[]) || []);
+    setReports(data || []);
   }, []);
 
   const applyReportRealtimeChange = useCallback(
@@ -3610,22 +3663,21 @@ export default function App() {
     [refreshSeoInsights]
   );
 
-  // 2026-12-12: capped, same reasoning/index as refreshReports above — every monthly/period
-  // comparison snapshot ever generated, ordered most-recent-first by created_at.
+  // 2026-12-12: windowed, same reasoning/pattern as refreshReports above — replaced the flat
+  // 5,000-row cap once production data showed it wasn't enough. ensureClientComparisonsSince
+  // backfills a period outside the window, wired into ReportsHub alongside ensureReportsSince.
   const refreshClientComparisons = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
-
-    const { data, error } = await supabase
-      .from('client_comparisons')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(5000);
+    const sinceIso = clientComparisonsWindowStartRef.current || isoDateDaysAgo(RECENT_DATA_WINDOW_DAYS);
+    const { data, error } = await fetchRowsSince<ClientComparisonRecord>(
+      supabase, 'client_comparisons', 'created_at', sinceIso
+    );
     if (error) {
       console.error('Failed to refresh client comparisons from Supabase:', error);
       return;
     }
 
-    setClientComparisons((data as ClientComparisonRecord[]) || []);
+    setClientComparisons(data || []);
   }, []);
 
   const applyClientComparisonRealtimeChange = useCallback(
@@ -4597,24 +4649,26 @@ export default function App() {
             setSeoInsights(seoInsightData as SeoInsightRecord[]);
           }
         }),
+        // 2026-12-12: windowed (replaced the flat 5,000-row cap) — see refreshReports's own
+        // comment. ReportsHub backfills older periods on demand via ensureReportsSince.
         runTask('reports', async () => {
-          const { data: reportData, error: reportErr } = await supabase
-            .from('reports')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(5000);
+          const { data: reportData, error: reportErr } = await fetchRowsSince<ReportRecord>(
+            supabase, 'reports', 'created_at', recentWindowStart
+          );
           if (!reportErr && reportData) {
-            setReports(reportData as ReportRecord[]);
+            setReports(reportData);
+            reportsWindowStartRef.current = recentWindowStart;
           }
         }),
+        // Same windowed treatment for client_comparisons — see refreshClientComparisons's own
+        // comment. ensureClientComparisonsSince backfills alongside ensureReportsSince.
         runTask('client comparisons', async () => {
-          const { data: comparisonData, error: comparisonErr } = await supabase
-            .from('client_comparisons')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(5000);
+          const { data: comparisonData, error: comparisonErr } = await fetchRowsSince<ClientComparisonRecord>(
+            supabase, 'client_comparisons', 'created_at', recentWindowStart
+          );
           if (!comparisonErr && comparisonData) {
-            setClientComparisons(comparisonData as ClientComparisonRecord[]);
+            setClientComparisons(comparisonData);
+            clientComparisonsWindowStartRef.current = recentWindowStart;
           }
         }),
         runTask('client portal users', async () => {
@@ -11112,6 +11166,8 @@ export default function App() {
                   onEnsureDailyLogsSince={ensureDailyLogsSince}
                   onEnsureAllDailyLogsLoaded={ensureAllDailyLogsLoaded}
                   onEnsureExtraNotesSince={ensureExtraNotesSince}
+                  onEnsureReportsSince={ensureReportsSince}
+                  onEnsureClientComparisonsSince={ensureClientComparisonsSince}
                   onGenerateComparison={handleGenerateComparison}
                   onGenerateReport={handleGenerateReport}
                   onGenerateAiSummary={handleGenerateCampaignSummary}
