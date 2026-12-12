@@ -367,7 +367,14 @@ const POLL_INTERVAL_MS = 20000;
 // feature is mounted (and was polling at full POLL_INTERVAL_MS) for every employee all day
 // regardless of whether anyone ever opens it. This slower cadence only exists to keep the
 // floating button's unread badge roughly fresh; see the isChatPanelOpen-gated poll effect.
-const CHAT_CLOSED_POLL_INTERVAL_MS = 180000;
+//
+// 2026-12-12: raised 3min -> 10min now that chat_messages also rides the shared Realtime
+// channel (applyChatMessageRealtimeChange) for actual delivery — this poll is a safety net for
+// the one confirmed past silent-delivery case, not the primary mechanism anymore, so it no
+// longer needs to be fast. The badge can lag the Realtime-delivered unread count by up to this
+// interval in the rare case Realtime itself missed the event; POLL_INTERVAL_MS (panel open)
+// is unchanged.
+const CHAT_CLOSED_POLL_INTERVAL_MS = 600000;
 
 // Wraps setInterval with two changes that matter a lot at this request volume:
 // 1. Skips every tick while the tab is in the background (document.hidden) — nobody is watching a
