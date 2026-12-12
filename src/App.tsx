@@ -3028,10 +3028,26 @@ export default function App() {
     [refreshExtraNotes]
   );
 
+  // 2026-12-12: capped — this used to be a bare select('*') over the whole table, loaded in full
+  // on every login for every employee. `reports` is the table at the center of the
+  // create_report_draft_v2 CPU incident, so of every unbounded table audited it's the one most
+  // likely to already be large and still growing fast. This is a safety cap, not real pagination:
+  // ReportsHub/ClientDashboard/ClientPortalView/etc. all expect the full history for whichever
+  // client they're showing, so an aggressive recent-N cutoff (like notifications' 200) risks
+  // silently hiding an older client's full report archive from their own dashboard. 5,000 rows,
+  // most-recent-first, gives a large safety margin above anything this table holds today while
+  // still bounding worst-case growth — see the matching index in
+  // 20270251000000_reports_insights_safety_indexes.sql. If this cap is ever actually approached,
+  // the real fix is per-client/windowed loading (the same pattern already used for tasks via
+  // fetchTasksWindowed), not a smaller number here.
   const refreshReports = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
 
-    const { data, error } = await supabase.from('reports').select('*');
+    const { data, error } = await supabase
+      .from('reports')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(5000);
     if (error) {
       console.error('Failed to refresh reports from Supabase:', error);
       return;
@@ -3496,10 +3512,20 @@ export default function App() {
     [refreshTaskPlatformLinks]
   );
 
+  // 2026-12-12: capped — same safety-net reasoning as refreshReports above (see its own
+  // comment): a periodic per-client metrics log is exactly the kind of table that grows without
+  // bound over the company's lifetime, and this was a bare select('*') over every client's entire
+  // history. 5,000 rows, most-recent-first by `date` (populated on every row, unlike the
+  // weekly-form-only week_start_date), with a matching index in
+  // 20270251000000_reports_insights_safety_indexes.sql.
   const refreshSocialInsights = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
 
-    const { data, error } = await supabase.from('social_insights').select('*');
+    const { data, error } = await supabase
+      .from('social_insights')
+      .select('*')
+      .order('date', { ascending: false })
+      .limit(5000);
     if (error) {
       console.error('Failed to refresh social insights from Supabase:', error);
       return;
@@ -3537,10 +3563,16 @@ export default function App() {
     [refreshSocialInsights]
   );
 
+  // 2026-12-12: capped, same reasoning/index as refreshSocialInsights above — a weekly per-client
+  // metrics log, ordered most-recent-first by created_at.
   const refreshSeoInsights = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
 
-    const { data, error } = await supabase.from('seo_insights').select('*');
+    const { data, error } = await supabase
+      .from('seo_insights')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(5000);
     if (error) {
       console.error('Failed to refresh SEO insights from Supabase:', error);
       return;
@@ -3578,10 +3610,16 @@ export default function App() {
     [refreshSeoInsights]
   );
 
+  // 2026-12-12: capped, same reasoning/index as refreshReports above — every monthly/period
+  // comparison snapshot ever generated, ordered most-recent-first by created_at.
   const refreshClientComparisons = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
 
-    const { data, error } = await supabase.from('client_comparisons').select('*');
+    const { data, error } = await supabase
+      .from('client_comparisons')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(5000);
     if (error) {
       console.error('Failed to refresh client comparisons from Supabase:', error);
       return;
@@ -3660,10 +3698,16 @@ export default function App() {
     [refreshClientPortalUsers]
   );
 
+  // 2026-12-12: capped, same reasoning/index as refreshReports above — every saved revision of
+  // every brief ever edited, ordered most-recent-first by edited_at.
   const refreshBriefRevisions = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
 
-    const { data, error } = await supabase.from('brief_revisions').select('*');
+    const { data, error } = await supabase
+      .from('brief_revisions')
+      .select('*')
+      .order('edited_at', { ascending: false })
+      .limit(5000);
     if (error) {
       console.error('Failed to refresh brief revisions from Supabase:', error);
       return;
@@ -3742,10 +3786,16 @@ export default function App() {
     [refreshBriefFieldSchemas]
   );
 
+  // 2026-12-12: capped, same reasoning/index as refreshReports above — every attachment ever
+  // uploaded to any brief, ordered most-recent-first by uploaded_at.
   const refreshBriefAttachments = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
 
-    const { data, error } = await supabase.from('brief_attachments').select('*');
+    const { data, error } = await supabase
+      .from('brief_attachments')
+      .select('*')
+      .order('uploaded_at', { ascending: false })
+      .limit(5000);
     if (error) {
       console.error('Failed to refresh brief attachments from Supabase:', error);
       return;
@@ -4212,10 +4262,13 @@ export default function App() {
             setBriefs((briefData as BriefRecord[]) || []);
           }
         }),
+        // 2026-12-12: capped — see refreshBriefRevisions's own comment.
         runTask('brief revisions', async () => {
           const { data: briefRevisionData, error: briefRevisionErr } = await supabase
             .from('brief_revisions')
-            .select('*');
+            .select('*')
+            .order('edited_at', { ascending: false })
+            .limit(5000);
           if (!briefRevisionErr && briefRevisionData) {
             setBriefRevisions(briefRevisionData as BriefRevisionRecord[]);
           }
@@ -4316,11 +4369,16 @@ export default function App() {
         }),
         // brief_attachments — RLS already scopes this to whatever briefs the caller can see
         // (brief_attachments_select_rls mirrors briefs_select_rls exactly), so a plain select('*')
-        // never over-fetches beyond what briefs itself already returned above.
+        // never over-fetches beyond what briefs itself already returned above. RLS bounds WHICH
+        // rows, not HOW MANY though — a caller who can see many briefs over many years could still
+        // be looking at thousands of attachment rows, so 2026-12-12 added the same safety cap as
+        // refreshBriefAttachments (see its own comment).
         runTask('brief attachments', async () => {
           const { data: briefAttachmentData, error: briefAttachmentErr } = await supabase
             .from('brief_attachments')
-            .select('*');
+            .select('*')
+            .order('uploaded_at', { ascending: false })
+            .limit(5000);
           if (!briefAttachmentErr && briefAttachmentData) {
             setBriefAttachments(briefAttachmentData as BriefAttachmentRecord[]);
           }
@@ -4517,10 +4575,14 @@ export default function App() {
 
       // Batch 6 — Reporting Engine feeds + portal/meeting tables.
       await Promise.all([
+        // 2026-12-12: capped — see refreshSocialInsights's own comment. Same cap applied to this
+        // table's other 3 siblings below (seo insights, reports, client comparisons).
         runTask('social insights', async () => {
           const { data: socialInsightData, error: socialInsightErr } = await supabase
             .from('social_insights')
-            .select('*');
+            .select('*')
+            .order('date', { ascending: false })
+            .limit(5000);
           if (!socialInsightErr && socialInsightData) {
             setSocialInsights(socialInsightData as SocialInsightRecord[]);
           }
@@ -4528,13 +4590,19 @@ export default function App() {
         runTask('seo insights', async () => {
           const { data: seoInsightData, error: seoInsightErr } = await supabase
             .from('seo_insights')
-            .select('*');
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(5000);
           if (!seoInsightErr && seoInsightData) {
             setSeoInsights(seoInsightData as SeoInsightRecord[]);
           }
         }),
         runTask('reports', async () => {
-          const { data: reportData, error: reportErr } = await supabase.from('reports').select('*');
+          const { data: reportData, error: reportErr } = await supabase
+            .from('reports')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(5000);
           if (!reportErr && reportData) {
             setReports(reportData as ReportRecord[]);
           }
@@ -4542,7 +4610,9 @@ export default function App() {
         runTask('client comparisons', async () => {
           const { data: comparisonData, error: comparisonErr } = await supabase
             .from('client_comparisons')
-            .select('*');
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(5000);
           if (!comparisonErr && comparisonData) {
             setClientComparisons(comparisonData as ClientComparisonRecord[]);
           }
