@@ -51,6 +51,10 @@ import { splitClientServices } from '../lib/clientServices';
 import { supabase } from '../lib/supabase';
 import { getClientCompanyLabel, CLIENT_COMPANY_OPTIONS, ClientCompanyId } from '../lib/clientCompany';
 import { getRenewalTeamSize as getRenewalTeamSizeSafe } from '../lib/renewalTeamSizes';
+// 2026-12-12 fix: err instanceof Error is false for a raw PostgrestError (what supabase.rpc/
+// .from() calls actually throw), so every catch block in this file was discarding the real
+// server-side error message and showing only its generic fallback instead. See errorMessage.ts.
+import { getErrorMessage } from '../lib/errorMessage';
 
 // Every ServiceType that participates in the Team Size formula at all (i.e. every one of them —
 // a service missing a row just means +0, same as branding/graphic_design/moderation today).
@@ -796,7 +800,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       });
       setEditingUpsellId(null);
     } catch (err) {
-      setUpsellRowError({ id: event.id, message: err instanceof Error ? err.message : 'Could not save this Upsell.' });
+      setUpsellRowError({ id: event.id, message: getErrorMessage(err, 'Could not save this Upsell.') });
     } finally {
       setUpsellBusyId(null);
     }
@@ -818,7 +822,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     } catch (err) {
       setNewClientPaymentChannelError({
         id: client.id,
-        message: err instanceof Error ? err.message : 'Could not save the payment channel.',
+        message: getErrorMessage(err, 'Could not save the payment channel.'),
       });
     } finally {
       setNewClientPaymentChannelBusyId(null);
@@ -832,7 +836,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
     try {
       await onDeleteUpsellEvent(event.id);
     } catch (err) {
-      setUpsellRowError({ id: event.id, message: err instanceof Error ? err.message : 'Could not delete this Upsell.' });
+      setUpsellRowError({ id: event.id, message: getErrorMessage(err, 'Could not delete this Upsell.') });
     } finally {
       setUpsellBusyId(null);
     }
@@ -1264,7 +1268,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                   } catch (err) {
                     setRowDeleteError({
                       clientId: client.id,
-                      message: err instanceof Error ? err.message : 'Could not delete this payment.',
+                      message: getErrorMessage(err, 'Could not delete this payment.'),
                     });
                   } finally {
                     setDeletingPaymentId(null);
@@ -1872,7 +1876,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                           } catch (err) {
                             setNewClientUndoError({
                               id: client.id,
-                              message: err instanceof Error ? err.message : 'Could not undo this registration.',
+                              message: getErrorMessage(err, 'Could not undo this registration.'),
                             });
                           }
                         }}
@@ -2006,7 +2010,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       } catch (err) {
                         setNewClientUndoError({
                           id: client.id,
-                          message: err instanceof Error ? err.message : 'Could not undo this registration.',
+                          message: getErrorMessage(err, 'Could not undo this registration.'),
                         });
                       }
                     }}
@@ -2729,7 +2733,7 @@ const EmployeeTargetRow: React.FC<{
       await onSetEmployeeTarget(row.employeeId, `${month}-01`, value);
       setJustSaved(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save this target.');
+      setError(getErrorMessage(err, 'Could not save this target.'));
     } finally {
       setIsSaving(false);
     }
@@ -2805,7 +2809,7 @@ const ServiceTeamSizeRow: React.FC<{
       await onSetServiceTeamSize(serviceType, value);
       setJustSaved(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save this value.');
+      setError(getErrorMessage(err, 'Could not save this value.'));
     } finally {
       setIsSaving(false);
     }
@@ -2894,7 +2898,7 @@ const OverallTargetBadge: React.FC<{
       await onSave(`${month}-01`, value);
       setIsEditing(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save this target.');
+      setError(getErrorMessage(err, 'Could not save this target.'));
     } finally {
       setIsSaving(false);
     }
@@ -3203,7 +3207,7 @@ const RenewalHistoryPopover: React.FC<{
                         setScreenshot(null);
                         setNewContract(null);
                       } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Could not save this renewal record.');
+                        setError(getErrorMessage(err, 'Could not save this renewal record.'));
                       } finally {
                         setBusyId(null);
                       }
@@ -3260,7 +3264,7 @@ const RenewalHistoryPopover: React.FC<{
                       try {
                         await onDelete(event.id);
                       } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Could not delete this renewal record.');
+                        setError(getErrorMessage(err, 'Could not delete this renewal record.'));
                       } finally {
                         setBusyId(null);
                       }
@@ -3504,7 +3508,7 @@ const PaymentHistoryPopover: React.FC<{
                         setScreenshot(null);
                         setNewContract(null);
                       } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Could not save this payment record.');
+                        setError(getErrorMessage(err, 'Could not save this payment record.'));
                       } finally {
                         setBusyId(null);
                       }
@@ -3567,7 +3571,7 @@ const PaymentHistoryPopover: React.FC<{
                       try {
                         await onDelete(payment.id);
                       } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Could not delete this payment.');
+                        setError(getErrorMessage(err, 'Could not delete this payment.'));
                       } finally {
                         setBusyId(null);
                       }
@@ -3922,7 +3926,7 @@ const RecordPaymentPopover: React.FC<{
         newContract: contractChoice === 'new' ? newContract : null,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong while recording this payment.');
+      setError(getErrorMessage(err, 'Something went wrong while recording this payment.'));
     } finally {
       setIsSaving(false);
     }
@@ -4096,7 +4100,7 @@ const AddInstallmentPopover: React.FC<{
     try {
       await onSubmit({ amountPaid: paidNum, paymentChannel, transferScreenshot: screenshot });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong while adding this installment.');
+      setError(getErrorMessage(err, 'Something went wrong while adding this installment.'));
     } finally {
       setIsSaving(false);
     }
@@ -4248,7 +4252,7 @@ const UpsellPopover: React.FC<{
         payment_channel: paymentChannel,
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong while recording this upsell.');
+      setError(getErrorMessage(err, 'Something went wrong while recording this upsell.'));
     } finally {
       setIsSaving(false);
     }
@@ -4266,7 +4270,7 @@ const UpsellPopover: React.FC<{
       await onAddCatalogOption(label);
       setNewOptionLabel('');
     } catch (err) {
-      setOptionError(err instanceof Error ? err.message : 'Could not add this service option.');
+      setOptionError(getErrorMessage(err, 'Could not add this service option.'));
     } finally {
       setIsAddingOption(false);
     }
