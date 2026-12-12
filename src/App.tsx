@@ -249,6 +249,16 @@ export type AppModule = AppModuleId;
 // something actually asks for it.
 const RECENT_DATA_WINDOW_DAYS = 60;
 
+// Window for social_insights/seo_insights specifically (2026-12-12) — wider than
+// RECENT_DATA_WINDOW_DAYS because their one real local-state consumer, DepartmentComparisonPanel,
+// aggregates by resolveComparisonPeriods(granularity).current, whose widest case ('yearly') is the
+// current calendar year to date — up to ~366 days if viewed on Dec 31. 400 covers that with margin
+// and never needs on-demand backfill, since no screen reading from local state ever requests an
+// older/custom range for these two tables (report/comparison GENERATION — handleGenerateComparison
+// — re-fetches its own fresh, full-history, per-client data directly from Supabase instead of
+// reading this windowed local state, so a generated report is never affected by this window).
+const TREND_INSIGHTS_WINDOW_DAYS = 400;
+
 // Default window for CLOSED tasks only (see fetchTasksWindowed in lib/supabase.ts) — every
 // non-closed task is still loaded in full regardless of date, this only bounds the
 // ever-accumulating Closed column. 10 days, not RECENT_DATA_WINDOW_DAYS's 60: the Closed column
@@ -3565,26 +3575,22 @@ export default function App() {
     [refreshTaskPlatformLinks]
   );
 
-  // 2026-12-12: capped — same safety-net reasoning as refreshReports above (see its own
-  // comment): a periodic per-client metrics log is exactly the kind of table that grows without
-  // bound over the company's lifetime, and this was a bare select('*') over every client's entire
-  // history. 5,000 rows, most-recent-first by `date` (populated on every row, unlike the
-  // weekly-form-only week_start_date), with a matching index in
-  // 20270251000000_reports_insights_safety_indexes.sql.
+  // 2026-12-12: windowed (replaced an earlier flat 5,000-row cap, dropped for the same reason as
+  // reports/client_comparisons — see refreshReports's own comment) — see TREND_INSIGHTS_WINDOW_DAYS'
+  // own comment for why 400 days is provably enough for this table's one real local-state consumer.
+  // No backfill helper needed: unlike reports/client_comparisons, no screen ever asks this state
+  // for an older/custom range.
   const refreshSocialInsights = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
-
-    const { data, error } = await supabase
-      .from('social_insights')
-      .select('*')
-      .order('date', { ascending: false })
-      .limit(5000);
+    const { data, error } = await fetchRowsSince<SocialInsightRecord>(
+      supabase, 'social_insights', 'date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
+    );
     if (error) {
       console.error('Failed to refresh social insights from Supabase:', error);
       return;
     }
 
-    setSocialInsights((data as SocialInsightRecord[]) || []);
+    setSocialInsights(data || []);
   }, []);
 
   const applySocialInsightRealtimeChange = useCallback(
@@ -3616,22 +3622,22 @@ export default function App() {
     [refreshSocialInsights]
   );
 
-  // 2026-12-12: capped, same reasoning/index as refreshSocialInsights above — a weekly per-client
-  // metrics log, ordered most-recent-first by created_at.
+  // 2026-12-12: windowed, same reasoning as refreshSocialInsights above. Windowed by
+  // week_start_date specifically (not created_at) — aggregateSeoMetrics in reportingEngine.ts
+  // filters periodicRows by week_start_date, so that's the column that must stay inside the
+  // window for the dashboard's aggregation to see complete data for its period.
   const refreshSeoInsights = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
 
-    const { data, error } = await supabase
-      .from('seo_insights')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(5000);
+    const { data, error } = await fetchRowsSince<SeoInsightRecord>(
+      supabase, 'seo_insights', 'week_start_date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
+    );
     if (error) {
       console.error('Failed to refresh SEO insights from Supabase:', error);
       return;
     }
 
-    setSeoInsights((data as SeoInsightRecord[]) || []);
+    setSeoInsights(data || []);
   }, []);
 
   const applySeoInsightRealtimeChange = useCallback(
@@ -4627,26 +4633,22 @@ export default function App() {
 
       // Batch 6 — Reporting Engine feeds + portal/meeting tables.
       await Promise.all([
-        // 2026-12-12: capped — see refreshSocialInsights's own comment. Same cap applied to this
-        // table's other 3 siblings below (seo insights, reports, client comparisons).
+        // 2026-12-12: windowed — see refreshSocialInsights's own comment (TREND_INSIGHTS_WINDOW_DAYS).
         runTask('social insights', async () => {
-          const { data: socialInsightData, error: socialInsightErr } = await supabase
-            .from('social_insights')
-            .select('*')
-            .order('date', { ascending: false })
-            .limit(5000);
+          const { data: socialInsightData, error: socialInsightErr } = await fetchRowsSince<SocialInsightRecord>(
+            supabase, 'social_insights', 'date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
+          );
           if (!socialInsightErr && socialInsightData) {
-            setSocialInsights(socialInsightData as SocialInsightRecord[]);
+            setSocialInsights(socialInsightData);
           }
         }),
+        // Windowed by week_start_date — see refreshSeoInsights's own comment.
         runTask('seo insights', async () => {
-          const { data: seoInsightData, error: seoInsightErr } = await supabase
-            .from('seo_insights')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(5000);
+          const { data: seoInsightData, error: seoInsightErr } = await fetchRowsSince<SeoInsightRecord>(
+            supabase, 'seo_insights', 'week_start_date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
+          );
           if (!seoInsightErr && seoInsightData) {
-            setSeoInsights(seoInsightData as SeoInsightRecord[]);
+            setSeoInsights(seoInsightData);
           }
         }),
         // 2026-12-12: windowed (replaced the flat 5,000-row cap) — see refreshReports's own
