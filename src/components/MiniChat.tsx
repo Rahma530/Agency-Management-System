@@ -28,6 +28,11 @@ interface MiniChatProps {
   // click. Same shape as CrossTeamTaskBoard's initialAssigneeFilter prefill pattern.
   openConversationRequest?: { userId: string } | null;
   onlineUserIds?: string[];
+  // 2026-12-12: fired whenever the panel opens/closes, so the caller can poll chat_messages
+  // fast only while someone is actually looking at it, and much slower the rest of the time
+  // (the floating button's own unread badge still needs occasional fresh data while closed,
+  // just not every 20s for a feature that's open a small fraction of the time it's mounted).
+  onOpenChange?: (isOpen: boolean) => void;
 }
 
 export const MiniChat: React.FC<MiniChatProps> = ({
@@ -43,6 +48,7 @@ export const MiniChat: React.FC<MiniChatProps> = ({
   onOpenConversation,
   openConversationRequest,
   onlineUserIds = [],
+  onOpenChange,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
@@ -66,6 +72,13 @@ export const MiniChat: React.FC<MiniChatProps> = ({
       messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, isOpen, selectedUserId]);
+
+  // Notify the caller on every open/close, from whichever of this component's own setIsOpen
+  // call sites triggered it, rather than hooking each one individually.
+  useEffect(() => {
+    onOpenChange?.(isOpen);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   // Opens straight to a specific conversation on request (e.g. a notification click) — a new
   // object reference every time from the caller, so this refires even for a second click on a

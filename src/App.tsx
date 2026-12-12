@@ -363,6 +363,11 @@ function isRecentSelfWrite(table: string): boolean {
 // startVisibilityAwarePoll's background-tab pause below keeps whatever still polls unconditionally
 // cheap even on its own.
 const POLL_INTERVAL_MS = 20000;
+// 2026-12-12: the chat_messages poll's interval while the mini-chat panel is CLOSED — the
+// feature is mounted (and was polling at full POLL_INTERVAL_MS) for every employee all day
+// regardless of whether anyone ever opens it. This slower cadence only exists to keep the
+// floating button's unread badge roughly fresh; see the isChatPanelOpen-gated poll effect.
+const CHAT_CLOSED_POLL_INTERVAL_MS = 180000;
 
 // Wraps setInterval with two changes that matter a lot at this request volume:
 // 1. Skips every tick while the tab is in the background (document.hidden) — nobody is watching a
@@ -889,6 +894,10 @@ export default function App() {
   // time (not just the userId string) so MiniChat's effect refires even for a second click on
   // a notification from the same sender, since a plain string dependency wouldn't change.
   const [chatOpenRequest, setChatOpenRequest] = useState<{ userId: string } | null>(null);
+  // 2026-12-12: lets the chat_messages poll below slow way down while the mini-chat panel is
+  // closed (the common case — mounted for every employee all day, but actually opened only a
+  // small fraction of that time) instead of polling at full speed unconditionally.
+  const [isChatPanelOpen, setIsChatPanelOpen] = useState(false);
   const [isActivityFeedOpen, setIsActivityFeedOpen] = useState(false);
   // A Postgres UPDATE can reach this client before the corresponding INSERT/fetch payload.
   // Keep the local acknowledgement separate from the rendered list so a stale unread payload
@@ -4813,7 +4822,17 @@ export default function App() {
       }
     };
 
-    const stopPolling = startVisibilityAwarePoll(() => void refetchChatMessages(), POLL_INTERVAL_MS);
+    // 2026-12-12: fast (POLL_INTERVAL_MS) only while the panel is actually open, slow otherwise.
+    // startVisibilityAwarePoll itself only calls back after a jittered delay or a visibility
+    // event, never immediately on start, so opening the panel right after a slow tick could
+    // otherwise show up to CHAT_CLOSED_POLL_INTERVAL_MS-stale messages for a moment — fire one
+    // refetch directly here whenever isChatPanelOpen turns true, so it's current the instant
+    // someone actually looks.
+    if (isChatPanelOpen) void refetchChatMessages();
+    const stopPolling = startVisibilityAwarePoll(
+      () => void refetchChatMessages(),
+      isChatPanelOpen ? POLL_INTERVAL_MS : CHAT_CLOSED_POLL_INTERVAL_MS
+    );
 
     return () => {
       cancelled = true;
@@ -4824,7 +4843,7 @@ export default function App() {
     // the full object here would tear this interval down and restart it on every one of those,
     // not just on an actual login/logout.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticatedUser?.id, supabaseActive]);
+  }, [authenticatedUser?.id, supabaseActive, isChatPanelOpen]);
 
   // Notification/Activities/Users/Assignments sync: 2026-11-14 — these four used to be their own
   // standalone `startVisibilityAwarePoll(..., POLL_INTERVAL_MS)` effects here, each polling
@@ -11085,6 +11104,7 @@ export default function App() {
         onOpenConversation={handleOpenChatConversation}
         openConversationRequest={chatOpenRequest}
         onlineUserIds={onlineUserIds}
+        onOpenChange={setIsChatPanelOpen}
       />
 
       {/* Activity Feed Drawer */}
