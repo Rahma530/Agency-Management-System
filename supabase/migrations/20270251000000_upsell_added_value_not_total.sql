@@ -21,14 +21,28 @@
 --
 -- record_client_upsell: removes the "new value can't be lower than current" check entirely (it no
 -- longer makes sense — an added value is validated as simply > 0 instead) and computes
--- v_new_renewal_value := coalesce(v_previous_value, 0) + p_added_value instead of taking it as
--- input. update_client_upsell_event does the same against the event's own stored
--- previous_renewal_value. Both now also return the computed new_value in their jsonb result, so
--- the frontend never has to duplicate this addition itself — one source of truth, in the
--- database, for how the running total is derived.
+-- v_new_renewal_value := v_previous_value + p_added_value instead of taking it as input.
+-- update_client_upsell_event does the same against the event's own stored previous_renewal_value.
+-- Both now also return the computed new_value in their jsonb result, so the frontend never has to
+-- duplicate this addition itself — one source of truth, in the database, for how the running
+-- total is derived.
+--
+-- Owner's further 2026-12-12 decision, after discussing why a "running total" exists at all (it's
+-- display-only — a readable "went from X to Y" in the Upsell log itself, never used for Team
+-- Performance credit, which always sums each event's own added_value — see ClientRenewalsPage.tsx
+-- ~line 1065): the Upsell log must be a FULLY SELF-CONTAINED record, chaining only off its own
+-- past entries — it must never read the client's actual renewal/contract value, and must never
+-- chain off a real renewal-period event (client_renewal_events/client_renewal_payments) either.
+-- record_client_upsell therefore no longer computes any "cycle boundary" from renewal events/
+-- payments, and no longer falls back to v_client.renewal_value/contract_value when no prior
+-- Upsell is found. Instead it resets purely on the company's own fixed billing cycle — the 24th
+-- of one calendar month through the 23rd of the next (same rule as businessMonthKeyFor in
+-- ClientRenewalsPage.tsx, reimplemented here in SQL since this runs server-side): the first
+-- Upsell recorded for a client in a given cycle always starts its own running total from 0, never
+-- from the client's current contract/renewal figure or from any earlier cycle's Upsells.
 --
 -- Rollback: re-apply 20270241000000_upsell_new_client_payment_channel_idempotent.sql's two
--- function bodies (back to taking p_new_renewal_value as the total).
+-- function bodies (back to taking p_new_renewal_value as the total, chained off renewal events).
 begin;
 
 create or replace function public.record_client_upsell(
@@ -54,7 +68,7 @@ declare
   v_event_id text;
   v_services_added text[];
   v_other_services_added text[];
-  v_cycle_start timestamptz;
+  v_cycle_start date;
 begin
   if auth.uid() is null or v_caller_id is null or v_caller_role is null then
     raise exception 'You must be signed in as a KMS employee to record an Upsell.';
@@ -94,25 +108,29 @@ begin
     raise exception 'Unrecognized payment channel.';
   end if;
 
-  select max(t) into v_cycle_start
-  from (
-    select e.created_at as t from public.client_renewal_events e where e.client_id = p_client_id
-    union all
-    select p.created_at as t from public.client_renewal_payments p where p.client_id = p_client_id
-  ) boundaries;
+  -- Self-contained billing-cycle reset (2026-12-12) — the 24th of one calendar month through the
+  -- 23rd of the next, same rule as businessMonthKeyFor (ClientRenewalsPage.tsx). No reference to
+  -- client_renewal_events/client_renewal_payments or to v_client's own renewal/contract value.
+  v_cycle_start := (
+    case
+      when extract(day from now())::int >= 24
+      then date_trunc('month', now()) + interval '23 days'
+      else date_trunc('month', now()) - interval '1 month' + interval '23 days'
+    end
+  )::date;
 
   select new_renewal_value into v_previous_value
   from public.client_upsell_events
   where client_id = p_client_id
-    and (v_cycle_start is null or created_at > v_cycle_start)
+    and created_at >= v_cycle_start
   order by created_at desc
   limit 1;
 
-  if v_previous_value is null then
-    v_previous_value := coalesce(v_client.renewal_value, v_client.contract_value);
-  end if;
+  -- No prior Upsell this cycle → this cycle's running total starts at 0, never at the client's
+  -- real contract/renewal value and never carried over from an earlier cycle.
+  v_previous_value := coalesce(v_previous_value, 0);
 
-  v_new_renewal_value := coalesce(v_previous_value, 0) + p_added_value;
+  v_new_renewal_value := v_previous_value + p_added_value;
 
   v_services_added := array_remove(array[p_added_service], null);
   v_other_services_added := array_remove(array[p_added_other_service], null);
