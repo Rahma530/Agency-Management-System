@@ -7,6 +7,16 @@ export interface SearchableMultiSelectOption {
   label: string;
   sublabel?: string;
   badge?: React.ReactNode;
+  /**
+   * Optional section label. Callers that pass a mixed-team roster (e.g. an assignee picker whose
+   * department combines two sibling teams into one assignable pool, such as Creative & Design +
+   * Video Production) can set this per-option so the dropdown renders a header above each run of
+   * same-group options and the groups read as visually separate, instead of one undifferentiated
+   * list. The caller is responsible for keeping same-group options adjacent in the array — this
+   * component only draws a header whenever `group` changes from the previous option, it never
+   * sorts or re-clusters options itself.
+   */
+  group?: string;
 }
 
 interface SearchableMultiSelectProps {
@@ -222,24 +232,34 @@ export const SearchableMultiSelect: React.FC<SearchableMultiSelectProps> = ({
             {filteredOptions.length === 0 && (
               <p className="px-2 py-2 text-xs text-stone-500">{options.length === 0 ? emptyMessage : 'No matches.'}</p>
             )}
-            {filteredOptions.map((option) => {
+            {filteredOptions.map((option, index) => {
               const checked = selectedIds.includes(option.id);
               const locked = checked && lockedIds.includes(option.id);
+              // A header is drawn right before the first option of each run of same `group`
+              // options — never on the very first row (no header needed above the top group) and
+              // never when `group` is unset (ungrouped callers render exactly as before).
+              const showGroupHeader = !!option.group && option.group !== filteredOptions[index - 1]?.group;
               return (
-                <label
-                  key={option.id}
-                  role="option"
-                  aria-selected={checked}
-                  title={locked ? "Required — can't be removed here." : undefined}
-                  className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-stone-200 ${locked ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:bg-white/5'}`}
-                >
-                  <input type="checkbox" checked={checked} disabled={locked} onChange={() => toggleOption(option.id)} />
-                  <span className="min-w-0 flex-1 truncate">
-                    {option.label}
-                    {option.sublabel && <span className="text-stone-500"> ({option.sublabel})</span>}
-                  </span>
-                  {option.badge && <span className="shrink-0 text-[10px] text-stone-400">{option.badge}</span>}
-                </label>
+                <React.Fragment key={option.id}>
+                  {showGroupHeader && (
+                    <div className={`px-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-stone-500 ${index === 0 ? 'pt-1' : 'mt-1 border-t border-stone-800 pt-2'}`}>
+                      {option.group}
+                    </div>
+                  )}
+                  <label
+                    role="option"
+                    aria-selected={checked}
+                    title={locked ? "Required — can't be removed here." : undefined}
+                    className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-stone-200 ${locked ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:bg-white/5'}`}
+                  >
+                    <input type="checkbox" checked={checked} disabled={locked} onChange={() => toggleOption(option.id)} />
+                    <span className="min-w-0 flex-1 truncate">
+                      {option.label}
+                      {option.sublabel && <span className="text-stone-500"> ({option.sublabel})</span>}
+                    </span>
+                    {option.badge && <span className="shrink-0 text-[10px] text-stone-400">{option.badge}</span>}
+                  </label>
+                </React.Fragment>
               );
             })}
           </div>
