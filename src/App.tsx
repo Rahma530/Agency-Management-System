@@ -2289,6 +2289,81 @@ export default function App() {
     }
   }, []);
 
+  // 2026-12-12: lifted out of the chat poll effect below so useConsolidatedRealtimeSync's
+  // poll-only fallback (when the shared channel itself isn't SUBSCRIBED) can also call it —
+  // every entry there needs a `refresh`, onPayload included; see RealtimeSyncEntry's own
+  // comment on why. Bounded to the 500 most recent messages for the same reason refreshNotifications
+  // is bounded to 200 (see that function's own comment).
+  const refreshChatMessages = useCallback(async (): Promise<void> => {
+    const userId = authenticatedUserRef.current?.id;
+    if (!userId || !isSupabaseConfigured()) return;
+    const { data, error } = await supabaseRaw
+      .from('chat_messages')
+      .select('*')
+      .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
+      .order('created_at', { ascending: false })
+      .limit(500);
+    if (!error) {
+      setChatMessages(((data as ChatMessageRecord[]) || []).slice().reverse());
+    }
+  }, []);
+
+  // 2026-12-12: chat_messages now rides the SAME single shared Realtime channel every other
+  // screen uses (useConsolidatedRealtimeSync below), instead of having no live channel at all
+  // (see the chat poll effect's own comment on why a dedicated chat channel was removed
+  // previously: too many separate channels opening at once on login caused the reported hangs).
+  // Reusing the one already-open shared channel adds zero new channels, so it doesn't reintroduce
+  // that problem. Re-fetches just the one changed row through the caller's own RLS-scoped client
+  // (not the payload's `new`/`old` directly) so a message this user isn't sender/receiver of is
+  // naturally filtered out here exactly like chat_messages_select_rls already filters it
+  // everywhere else, regardless of what the broadcast itself included.
+  //
+  // This is additive, not a replacement for the poll: the one confirmed past failure (a message
+  // that silently never arrived in an already-open session — see the poll effect's own comment)
+  // means the poll stays as a safety net. In the common case this makes chat feel instant; if a
+  // live event is ever missed again, the existing poll (fast while the panel's open, slow
+  // otherwise) still catches it within, at most, one poll interval.
+  const applyChatMessageRealtimeChange = useCallback(
+    async (payload: RealtimePostgresChangesPayload<Record<string, unknown>>): Promise<void> => {
+      if (!isSupabaseConfigured()) return;
+      const deletedId = (payload.old as { id?: string } | null)?.id;
+      const changedId = (payload.new as { id?: string } | null)?.id ?? deletedId;
+      if (!changedId) return;
+
+      if (payload.eventType === 'DELETE') {
+        setChatMessages((prev) => (prev.some((m) => m.id === deletedId) ? prev.filter((m) => m.id !== deletedId) : prev));
+        return;
+      }
+
+      const { data, error } = await supabaseRaw.from('chat_messages').select('*').eq('id', changedId).maybeSingle();
+      if (error) {
+        console.error('Failed to fetch the changed chat message; falling back to a full refresh:', error);
+        void refreshChatMessages();
+        return;
+      }
+
+      setChatMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === changedId);
+        if (!data) {
+          return idx === -1 ? prev : prev.filter((m) => m.id !== changedId);
+        }
+        const row = data as ChatMessageRecord;
+        if (idx === -1) {
+          // New message — insert in created_at order rather than a bare push, since a rapid
+          // burst of events (or the occasional out-of-order delivery) could otherwise land
+          // messages out of sequence.
+          const next = [...prev, row];
+          next.sort((a, b) => a.created_at.localeCompare(b.created_at));
+          return next;
+        }
+        const next = prev.slice();
+        next[idx] = row;
+        return next;
+      });
+    },
+    [refreshChatMessages]
+  );
+
   const refreshUsersTable = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
     const { data, error } = await supabaseRaw.from('users').select('*');
@@ -4793,49 +4868,39 @@ export default function App() {
     };
   }, [isNewVersionAvailable]);
 
-  // Chat message delivery — polls (visibility-aware, see startVisibilityAwarePoll), no Realtime
-  // WebSocket channel (removed; see useConsolidatedRealtimeSync's own comment above for why: too many
-  // channels opening at once on login was the actual cause of the reported hangs). Loses the
-  // "near-instant" delivery the old channel gave when it worked, but that's the tradeoff asked
-  // for — and it never truly delivered reliably anyway: real-world testing (Toqa -> Shahd) once
-  // found a message that persisted correctly but never arrived in Shahd's already-open session, a
-  // silent Realtime delivery failure, so a flat poll is actually more predictable than the channel
-  // it replaces.
+  // Chat message delivery — polls (visibility-aware, see startVisibilityAwarePoll) PLUS, as of
+  // 2026-12-12, a live entry on the shared Realtime channel (applyChatMessageRealtimeChange,
+  // registered below). History: chat used to have its own dedicated WebSocket channel, which was
+  // removed for two compounding reasons — (1) too many separate channels opening at once on
+  // login was the actual cause of reported hangs, and (2) even when it worked, it wasn't fully
+  // reliable: real-world testing (Toqa -> Shahd) once found a message that persisted correctly
+  // but never arrived in Shahd's already-open session, a silent delivery failure. That combo led
+  // to ripping Realtime out entirely here in favor of an unconditional poll. Root-caused now:
+  // every other table's live updates go through ONE shared channel (useConsolidatedRealtimeSync),
+  // not one channel per table — reason (1) doesn't apply to adding a 26th entry to an
+  // already-open channel. This poll stays on as the safety net for reason (2), in case a live
+  // event is ever missed again — fast while the panel's open, slow otherwise (see below).
   useEffect(() => {
     const userId = authenticatedUser?.id;
     if (!userId || !supabaseActive) return;
 
-    let cancelled = false;
-
-    // 2026-12-12: bounded to the 500 most recent messages — see the matching initial-load fetch
-    // above for why (unconditional 20s poll, every employee, all day, was otherwise re-fetching
-    // each user's entire all-time chat history on every single tick).
-    const refetchChatMessages = async () => {
-      const { data, error } = await supabaseRaw
-        .from('chat_messages')
-        .select('*')
-        .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
-        .order('created_at', { ascending: false })
-        .limit(500);
-      if (!cancelled && !error) {
-        setChatMessages(((data as ChatMessageRecord[]) || []).slice().reverse());
-      }
-    };
-
-    // 2026-12-12: fast (POLL_INTERVAL_MS) only while the panel is actually open, slow otherwise.
+    // 2026-12-12: now a safety net alongside the chat_messages Realtime entry below (added to
+    // the same shared channel as every other screen), not the only delivery mechanism — see
+    // this effect's own comment above and applyChatMessageRealtimeChange's for the full story.
+    //
+    // fast (POLL_INTERVAL_MS) only while the panel is actually open, slow otherwise.
     // startVisibilityAwarePoll itself only calls back after a jittered delay or a visibility
     // event, never immediately on start, so opening the panel right after a slow tick could
     // otherwise show up to CHAT_CLOSED_POLL_INTERVAL_MS-stale messages for a moment — fire one
     // refetch directly here whenever isChatPanelOpen turns true, so it's current the instant
     // someone actually looks.
-    if (isChatPanelOpen) void refetchChatMessages();
+    if (isChatPanelOpen) void refreshChatMessages();
     const stopPolling = startVisibilityAwarePoll(
-      () => void refetchChatMessages(),
+      () => void refreshChatMessages(),
       isChatPanelOpen ? POLL_INTERVAL_MS : CHAT_CLOSED_POLL_INTERVAL_MS
     );
 
     return () => {
-      cancelled = true;
       stopPolling();
     };
     // authenticatedUser?.id (not the whole object) — loadData's own refresh cycle produces a
@@ -4919,6 +4984,10 @@ export default function App() {
       // 2026-11-14 — migrated off their own unconditional 20s polls (see this hook's call-site
       // comment above and refreshNotifications/refreshActivities/refreshUsersTable's own comment).
       { table: 'notifications', refresh: refreshNotifications },
+      // 2026-12-12 — see the dedicated chat poll effect's own comment for why this was ever
+      // excluded and why it's safe to add now (one more entry on the already-open shared
+      // channel, not a new channel). The poll effect above stays on as a safety net.
+      { table: 'chat_messages', refresh: refreshChatMessages, onPayload: applyChatMessageRealtimeChange },
       { table: 'users', refresh: refreshUsersTable, onPayload: applyUserRealtimeChange },
       { table: 'assignments', refresh: refreshAssignments },
       // Admin-only table (executive/head_of_technical) — refreshActivities itself no-ops for every
