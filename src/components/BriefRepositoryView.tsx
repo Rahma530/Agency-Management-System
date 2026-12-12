@@ -12,6 +12,10 @@ interface BriefRepositoryViewProps {
   users: UserRecord[];
   briefFieldSchemas: Record<ServiceType, BriefFieldDef[]>;
   onOpenFullDashboard: (clientId: string) => void;
+  // 2026-12-12: brief_revisions is no longer bulk-loaded at login (see App.tsx's
+  // ensureBriefThreadLoaded) — fired the moment a brief's row is actually expanded here, the one
+  // place this read-only view looks at a single brief's history.
+  onEnsureBriefThreadLoaded?: (briefId: string) => void;
 }
 
 const SERVICE_LABELS: Record<ServiceType, string> = {
@@ -55,6 +59,7 @@ export const BriefRepositoryView: React.FC<BriefRepositoryViewProps> = ({
   users,
   briefFieldSchemas,
   onOpenFullDashboard,
+  onEnsureBriefThreadLoaded,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [serviceFilter, setServiceFilter] = useState<'all' | ServiceType>('all');
@@ -192,7 +197,10 @@ export const BriefRepositoryView: React.FC<BriefRepositoryViewProps> = ({
                   return (
                     <div key={rowKey}>
                       <button
-                        onClick={() => toggleRow(rowKey)}
+                        onClick={() => {
+                          toggleRow(rowKey);
+                          onEnsureBriefThreadLoaded?.(brief.id);
+                        }}
                         className="w-full px-4 py-3 flex items-center justify-between text-xs hover:bg-purple-950/20 transition-colors"
                       >
                         <span className="flex items-center gap-2">

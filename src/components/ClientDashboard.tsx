@@ -293,6 +293,8 @@ interface ClientDashboardProps {
   briefAttachments?: BriefAttachmentRecord[];
   onUploadBriefAttachment?: (briefId: string, file: File) => Promise<void>;
   onDeleteBriefAttachment?: (attachmentId: string) => Promise<void>;
+  // Forwarded straight through to the embedded DynamicBriefForm's own effect — see its comment.
+  onEnsureBriefThreadLoaded?: (briefId: string) => void;
   onFetchClientAccessAttachments?: (clientId: string) => Promise<ClientAccessAttachmentRecord[]>;
   onUploadClientAccessAttachment?: (
     clientId: string,
@@ -391,6 +393,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
   briefAttachments = [],
   onUploadBriefAttachment,
   onDeleteBriefAttachment,
+  onEnsureBriefThreadLoaded,
   onFetchClientAccessAttachments,
   onUploadClientAccessAttachment,
   onDeleteClientAccessAttachment,
@@ -3573,6 +3576,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                             canSubmit={canSubmitBrief}
                             currentUserId={currentUser.id}
                             canEdit={canEditBrief}
+                            onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
                           />
                           {selectedBrief && onUploadBriefAttachment && onDeleteBriefAttachment && (
                             <BriefAttachmentsPanel

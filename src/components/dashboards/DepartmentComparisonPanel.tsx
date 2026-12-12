@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Gauge } from 'lucide-react';
 import {
   ClientRecord,
@@ -63,9 +63,31 @@ export const DepartmentComparisonPanel: React.FC<{
   seoInsights: SeoInsightRecord[];
   users: UserRecord[];
   services?: ServiceType[]; // omit to show all 3 technical departments
-}> = ({ clients, campaigns, tasks, taskAssignees, assignments, socialInsights, seoInsights, users, services }) => {
+  // On-demand backfill for social_insights/seo_insights beyond App.tsx's default rolling window
+  // (TREND_INSIGHTS_WINDOW_DAYS) — see the effect below. Optional so a caller that hasn't wired
+  // this still renders (it would just never see insight rows older than the default window).
+  onEnsureSocialInsightsSince?: (sinceIso: string) => void;
+  onEnsureSeoInsightsSince?: (sinceIso: string) => void;
+}> = ({
+  clients, campaigns, tasks, taskAssignees, assignments, socialInsights, seoInsights, users, services,
+  onEnsureSocialInsightsSince, onEnsureSeoInsightsSince,
+}) => {
   const [granularity, setGranularity] = useState<ComparisonGranularity>('monthly');
   const period = useMemo(() => resolveComparisonPeriods(granularity).current, [granularity]);
+
+  // App.tsx only keeps a rolling window of social_insights/seo_insights in memory by default (see
+  // TREND_INSIGHTS_WINDOW_DAYS in App.tsx) — sized from this panel's own worst case ('yearly' =
+  // the current calendar year to date, at most ~366 days), so today this is mostly a no-op. It's
+  // still the right general fix (matching ReportsHub's identical pattern for reports/
+  // client_comparisons): whichever period this picker resolves to loads exactly that period's own
+  // data on demand, instead of depending on a fixed margin to keep covering every future case
+  // (e.g. if 'yearly' here is ever changed to also need the prior year for a real trend line).
+  // A no-op once the relevant range is already covered (checked inside the ensure* callbacks
+  // themselves against App.tsx's own bookkeeping), so safe to fire on every granularity change.
+  useEffect(() => {
+    onEnsureSocialInsightsSince?.(period.range.start);
+    onEnsureSeoInsightsSince?.(period.range.start);
+  }, [period.range.start, onEnsureSocialInsightsSince, onEnsureSeoInsightsSince]);
 
   const departments = services ? DEPARTMENTS.filter((d) => services.includes(d.service)) : DEPARTMENTS;
 

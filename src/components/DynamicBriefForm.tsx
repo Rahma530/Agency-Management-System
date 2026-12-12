@@ -60,6 +60,11 @@ interface DynamicBriefFormProps {
   // Omitted/false hides the control entirely rather than rendering it disabled.
   onSubmitBrief?: (briefId: string) => Promise<void>;
   canSubmit?: boolean;
+  // 2026-12-12: brief_revisions/brief_attachments are no longer bulk-loaded at login (see
+  // App.tsx's ensureBriefThreadLoaded) — this is what actually fetches them, fired the moment a
+  // real, persisted brief is open in this form. Optional so existing call sites that haven't
+  // passed it yet still compile; they just won't see revisions/attachments until they do.
+  onEnsureBriefThreadLoaded?: (briefId: string) => void;
 }
 
 // Draft safety net: sessionStorage-persist unsaved answers so a remount that isn't the user's
@@ -110,6 +115,7 @@ export const DynamicBriefForm: React.FC<DynamicBriefFormProps> = ({
   onSaveBrief,
   onSubmitBrief,
   canSubmit,
+  onEnsureBriefThreadLoaded,
 }) => {
   const [activeView, setActiveView] = useState<'edit' | 'spreadsheet'>('edit');
   const [formData, setFormData] = useState<Record<string, any>>(
@@ -126,6 +132,13 @@ export const DynamicBriefForm: React.FC<DynamicBriefFormProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const currentVersion = existingBrief?.version || 1;
+
+  // Fire the on-demand backfill the moment a real, persisted brief is being viewed — a brand-new
+  // brief (existingBrief undefined, never saved) has no id and genuinely has no revisions/
+  // attachments yet, so there's nothing to load until the first save gives it one.
+  useEffect(() => {
+    if (existingBrief?.id) onEnsureBriefThreadLoaded?.(existingBrief.id);
+  }, [existingBrief?.id, onEnsureBriefThreadLoaded]);
 
   // Re-derive on an actual client/service switch — this component is reused (not remounted)
   // when the caller flips between service tabs on the same open dashboard, so the lazy

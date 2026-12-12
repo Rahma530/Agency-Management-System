@@ -15,7 +15,12 @@ export const HeadOfTechnicalDashboard: React.FC<{
   socialInsights: SocialInsightRecord[];
   seoInsights: SeoInsightRecord[];
   users: UserRecord[];
-}> = ({ clients, campaigns, tasks, taskAssignees, assignments, socialInsights, seoInsights, users }) => (
+  onEnsureSocialInsightsSince?: (sinceIso: string) => void;
+  onEnsureSeoInsightsSince?: (sinceIso: string) => void;
+}> = ({
+  clients, campaigns, tasks, taskAssignees, assignments, socialInsights, seoInsights, users,
+  onEnsureSocialInsightsSince, onEnsureSeoInsightsSince,
+}) => (
   <div className="space-y-6">
     <ClientKpiOverview clients={clients} />
 
@@ -29,6 +34,8 @@ export const HeadOfTechnicalDashboard: React.FC<{
       seoInsights={seoInsights}
       users={users}
       services={['media_buying', 'seo', 'social_media']}
+      onEnsureSocialInsightsSince={onEnsureSocialInsightsSince}
+      onEnsureSeoInsightsSince={onEnsureSeoInsightsSince}
     />
   </div>
 );

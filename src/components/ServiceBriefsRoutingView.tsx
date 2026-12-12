@@ -164,6 +164,10 @@ interface ServiceBriefsRoutingViewProps {
   briefAttachments?: BriefAttachmentRecord[];
   onUploadBriefAttachment?: (briefId: string, file: File) => Promise<void>;
   onDeleteBriefAttachment?: (attachmentId: string) => Promise<void>;
+  // 2026-12-12: brief_revisions/brief_attachments are no longer bulk-loaded at login — forwarded
+  // down to every place this file actually opens one brief (DynamicBriefForm below, the embedded
+  // ClientDashboard modals, and AMServiceBriefsPanel's own BriefRepositoryView/ClientDashboard).
+  onEnsureBriefThreadLoaded?: (briefId: string) => void;
 }
 
 // AM roles (am_team_lead, am_agent) don't work a single service — they need visibility into
@@ -237,6 +241,7 @@ const AMServiceBriefsPanel: React.FC<{
   onUpdateClientDetails: (clientId: string, patch: Record<string, unknown>) => Promise<void>;
   onUpdateClientAccess?: (clientId: string, updates: Partial<ClientAccessFields>) => Promise<void>;
   onFetchClientAccess?: (clientId: string) => Promise<ClientAccessFields | null>;
+  onEnsureBriefThreadLoaded?: (briefId: string) => void;
 }> = ({
   currentUser,
   clients,
@@ -279,6 +284,7 @@ const AMServiceBriefsPanel: React.FC<{
   onUpdateClientDetails,
   onUpdateClientAccess,
   onFetchClientAccess,
+  onEnsureBriefThreadLoaded,
 }) => {
   const isTeamLead = currentUser.role === 'am_team_lead';
 
@@ -371,12 +377,14 @@ const AMServiceBriefsPanel: React.FC<{
           users={users}
           briefFieldSchemas={briefFieldSchemas}
           onOpenFullDashboard={(clientId) => setDashboardClientId(clientId)}
+          onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
         />
       )}
 
       {/* DEDICATED CLIENT DASHBOARD MODAL, opened straight to the Briefs tab */}
       {activeDashboardClient && (
         <ClientDashboard
+          onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
           client={activeDashboardClient}
           allClients={clients}
           lifecyclePeriods={clientLifecyclePeriodsByClientId[activeDashboardClient.id] || []}
@@ -434,6 +442,7 @@ export const ServiceBriefsRoutingView: React.FC<ServiceBriefsRoutingViewProps> =
   clientRenewalEventsByClientId,
   briefs,
   briefRevisions = [],
+  onEnsureBriefThreadLoaded,
   assignments,
   onRefreshAssignments,
   users,
@@ -492,6 +501,7 @@ export const ServiceBriefsRoutingView: React.FC<ServiceBriefsRoutingViewProps> =
         clientRenewalEventsByClientId={clientRenewalEventsByClientId}
         briefs={briefs}
         briefRevisions={briefRevisions}
+        onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
         assignments={assignments}
         onRefreshAssignments={onRefreshAssignments}
         users={users}
@@ -809,6 +819,7 @@ export const ServiceBriefsRoutingView: React.FC<ServiceBriefsRoutingViewProps> =
           canSubmit={
             canEditServiceBrief(currentUser.role, currentUser.id, selectedClient) && typeof onSubmitBrief === 'function'
           }
+          onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
         />
         {brief && onUploadBriefAttachment && onDeleteBriefAttachment && (
           <BriefAttachmentsPanel
@@ -1245,6 +1256,7 @@ export const ServiceBriefsRoutingView: React.FC<ServiceBriefsRoutingViewProps> =
       {/* DEDICATED CLIENT DASHBOARD MODAL */}
       {activeDashboardClient && (
         <ClientDashboard
+          onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
           client={activeDashboardClient}
           allClients={clients}
           lifecyclePeriods={clientLifecyclePeriodsByClientId[activeDashboardClient.id] || []}

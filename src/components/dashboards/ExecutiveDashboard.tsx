@@ -13,7 +13,12 @@ export const ExecutiveDashboard: React.FC<{
   socialInsights: SocialInsightRecord[];
   seoInsights: SeoInsightRecord[];
   users: UserRecord[];
-}> = ({ clients, campaigns, tasks, taskAssignees, assignments, socialInsights, seoInsights, users }) => (
+  onEnsureSocialInsightsSince?: (sinceIso: string) => void;
+  onEnsureSeoInsightsSince?: (sinceIso: string) => void;
+}> = ({
+  clients, campaigns, tasks, taskAssignees, assignments, socialInsights, seoInsights, users,
+  onEnsureSocialInsightsSince, onEnsureSeoInsightsSince,
+}) => (
   <div className="space-y-6">
     <ClientKpiOverview clients={clients} />
 
@@ -26,6 +31,8 @@ export const ExecutiveDashboard: React.FC<{
       socialInsights={socialInsights}
       seoInsights={seoInsights}
       users={users}
+      onEnsureSocialInsightsSince={onEnsureSocialInsightsSince}
+      onEnsureSeoInsightsSince={onEnsureSeoInsightsSince}
     />
   </div>
 );
