@@ -310,7 +310,9 @@ interface ClientRenewalsPageProps {
     patch: {
       services: ServiceType[];
       other_services: string[];
-      renewal_value: number;
+      // 2026-12-12: this is the amount being ADDED by this Upsell, not the client's new total —
+      // record_client_upsell computes the running total itself from the previous value + this.
+      added_value: number;
       added_service: ServiceType | null;
       added_other_service: string | null;
     }
@@ -323,7 +325,7 @@ interface ClientRenewalsPageProps {
     patch: {
       services: ServiceType[];
       other_services: string[];
-      renewal_value: number;
+      added_value: number;
       added_service: ServiceType | null;
       added_other_service: string | null;
     }
@@ -780,7 +782,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
   const saveUpsellEdit = async (event: ClientUpsellEventRecord, client: ClientRecord | undefined) => {
     const valueNum = Number(upsellValueInput);
     if (!upsellValueInput || Number.isNaN(valueNum) || valueNum <= 0) {
-      setUpsellRowError({ id: event.id, message: 'Enter a positive renewal value.' });
+      setUpsellRowError({ id: event.id, message: 'Enter a positive added value.' });
       return;
     }
     setUpsellBusyId(event.id);
@@ -789,7 +791,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
       await onUpdateUpsellEvent(event.id, {
         services: client ? getClientServices(client) : [],
         other_services: client ? getClientCustomServices(client) : [],
-        renewal_value: valueNum,
+        added_value: valueNum,
         added_service: (event.services_added[0] as ServiceType) ?? null,
         added_other_service: event.other_services_added[0] ?? null,
         payment_channel: upsellPaymentChannelInput || null,
@@ -2079,6 +2081,12 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       </td>
                       <td className="p-3.5 text-stone-300 font-mono text-xs">{event.created_at.slice(0, 10)}</td>
                       <td className="p-3.5 text-stone-300 text-xs">{addedLabel}</td>
+                      {/* 2026-12-12: editing now asks for the ADDED value, not the new total — the
+                          total (left) is a live computed preview (previous + what's typed on the
+                          right), not itself editable. */}
+                      <td className="p-3.5 text-stone-400 font-mono text-xs">
+                        {((event.previous_renewal_value ?? 0) + (Number(upsellValueInput) || 0)).toLocaleString()}
+                      </td>
                       <td className="p-3.5">
                         <input
                           type="number"
@@ -2087,7 +2095,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                           className="w-28 px-2 py-1 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
                         />
                       </td>
-                      <td className="p-3.5 text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</td>
                       <td className="p-3.5">
                         <select
                           value={upsellPaymentChannelInput}
@@ -2159,7 +2166,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         <button
                           onClick={() => {
                             setEditingUpsellId(event.id);
-                            setUpsellValueInput(String(event.new_renewal_value));
+                            setUpsellValueInput(String(event.added_value));
                             setUpsellPaymentChannelInput(event.payment_channel ?? '');
                             setUpsellRowError(null);
                           }}
@@ -2227,14 +2234,6 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                   </div>
                   <div>
                     <div className="text-stone-500 text-[10px] uppercase tracking-wide">Added Value</div>
-                    <div className="text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</div>
-                  </div>
-                  <div className="col-span-2">
-                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Service Added</div>
-                    <div className="text-stone-300">{addedLabel}</div>
-                  </div>
-                  <div>
-                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">New Renewal Value</div>
                     {isEditing ? (
                       <input
                         type="number"
@@ -2242,6 +2241,22 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                         onChange={(e) => setUpsellValueInput(e.target.value)}
                         className="w-full mt-1 px-2 py-1 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
                       />
+                    ) : (
+                      <div className="text-emerald-400 font-mono">+{event.added_value.toLocaleString()}</div>
+                    )}
+                  </div>
+                  <div className="col-span-2">
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">Service Added</div>
+                    <div className="text-stone-300">{addedLabel}</div>
+                  </div>
+                  <div>
+                    <div className="text-stone-500 text-[10px] uppercase tracking-wide">New Renewal Value</div>
+                    {/* 2026-12-12: no longer editable here — it's a computed preview (previous +
+                        Added Value above) while editing, same as the desktop table. */}
+                    {isEditing ? (
+                      <div className="text-stone-400 font-mono">
+                        {((event.previous_renewal_value ?? 0) + (Number(upsellValueInput) || 0)).toLocaleString()}
+                      </div>
                     ) : (
                       <div className="text-stone-200 font-mono">{event.new_renewal_value.toLocaleString()}</div>
                     )}
@@ -2297,7 +2312,7 @@ export const ClientRenewalsPage: React.FC<ClientRenewalsPageProps> = ({
                       <button
                         onClick={() => {
                           setEditingUpsellId(event.id);
-                          setUpsellValueInput(String(event.new_renewal_value));
+                          setUpsellValueInput(String(event.added_value));
                           setUpsellPaymentChannelInput(event.payment_channel ?? '');
                           setUpsellRowError(null);
                         }}
@@ -4170,7 +4185,9 @@ const UpsellPopover: React.FC<{
   onSubmit: (patch: {
     services: ServiceType[];
     other_services: string[];
-    renewal_value: number;
+    // 2026-12-12 owner decision: this field is the amount being ADDED by this Upsell, not the
+    // client's new total value — record_client_upsell computes the running total itself.
+    added_value: number;
     added_service: ServiceType | null;
     added_other_service: string | null;
     // Owner's 2026-12-05 request: "جهة الدفع" (Paid To) for an Upsell too, same as a renewal
@@ -4188,9 +4205,10 @@ const UpsellPopover: React.FC<{
   const existingCustom = getClientCustomServices(client);
   const existingCustomLower = existingCustom.map((s) => s.toLowerCase());
   const [serviceToAdd, setServiceToAdd] = useState<string>('');
-  const [newRenewalValue, setNewRenewalValue] = useState(
-    client.renewal_value != null ? String(client.renewal_value) : client.contract_value != null ? String(client.contract_value) : ''
-  );
+  // 2026-12-12: starts EMPTY now — this is the amount being added, not a pre-filled total the AM
+  // used to have to edit upward (that pre-fill from the client's current value is exactly what
+  // caused the "must type the new total, not the add-on" confusion this redesign fixes).
+  const [addedValue, setAddedValue] = useState('');
   // Owner's 2026-12-05 request: default "Paid To" is Mahdy everywhere, for consistency.
   const [paymentChannel, setPaymentChannel] = useState<RenewalPaymentChannel>('mahdy');
   const [isSaving, setIsSaving] = useState(false);
@@ -4210,12 +4228,12 @@ const UpsellPopover: React.FC<{
       setError('Select a service to add.');
       return;
     }
-    // record_client_upsell requires a positive renewal value unconditionally (2026-12-03) — an
+    // record_client_upsell requires a positive added value unconditionally (2026-12-03) — an
     // Upsell is logged history now, not just an optional patch field, so this can no longer be
     // silently skipped the way it could when this went through update_client_details.
-    const renewalValueNum = Number(newRenewalValue);
-    if (!newRenewalValue || Number.isNaN(renewalValueNum) || renewalValueNum <= 0) {
-      setError('Enter the new renewal value.');
+    const addedValueNum = Number(addedValue);
+    if (!addedValue || Number.isNaN(addedValueNum) || addedValueNum <= 0) {
+      setError('Enter the value this Upsell is adding.');
       return;
     }
     setError('');
@@ -4242,7 +4260,7 @@ const UpsellPopover: React.FC<{
       await onSubmit({
         services,
         other_services,
-        renewal_value: renewalValueNum,
+        added_value: addedValueNum,
         added_service: newCoreService,
         added_other_service: newOtherService,
         payment_channel: paymentChannel,
@@ -4352,11 +4370,12 @@ const UpsellPopover: React.FC<{
         </div>
 
         <label className="block text-xs text-stone-400">
-          New Value (for Team Performance credit only — does not update the client's contract)
+          Added Value (for Team Performance credit only — does not update the client's contract)
           <input
             type="number"
-            value={newRenewalValue}
-            onChange={(e) => setNewRenewalValue(e.target.value)}
+            value={addedValue}
+            onChange={(e) => setAddedValue(e.target.value)}
+            placeholder="e.g. 1000"
             className="w-full mt-1 px-2 py-1.5 rounded-lg text-sm bg-stone-900/60 border border-stone-700/50 text-stone-200"
           />
         </label>

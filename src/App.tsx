@@ -8627,7 +8627,11 @@ export default function App() {
     patch: {
       services: ServiceType[];
       other_services: string[];
-      renewal_value: number;
+      // 2026-12-12 owner decision: this is the amount being ADDED by this Upsell, never the
+      // client's new total — record_client_upsell computes the running total (previous + this)
+      // itself and hands it back, so the frontend never has to replicate that arithmetic. See
+      // 20270251000000_upsell_added_value_not_total.sql.
+      added_value: number;
       added_service: ServiceType | null;
       added_other_service: string | null;
       // Owner's 2026-12-05 request: "جهة الدفع" (Paid To) for an Upsell too, same as a renewal
@@ -8645,14 +8649,19 @@ export default function App() {
       p_other_services: patch.other_services,
       p_added_service: patch.added_service,
       p_added_other_service: patch.added_other_service,
-      p_new_renewal_value: patch.renewal_value,
+      p_added_value: patch.added_value,
       p_payment_channel: patch.payment_channel,
     });
     if (error) {
       console.error('record_client_upsell error:', error);
       throw error;
     }
-    const result = data as { event_id?: string; added_value?: number; previous_value?: number | null } | null;
+    const result = data as {
+      event_id?: string;
+      added_value?: number;
+      previous_value?: number | null;
+      new_value?: number;
+    } | null;
     if (result?.event_id) {
       const newEvent: ClientUpsellEventRecord = {
         id: result.event_id,
@@ -8664,8 +8673,10 @@ export default function App() {
         // value, which no longer moves with each Upsell) — using the RPC's own figure keeps this
         // correct even when an earlier, not-yet-applied Upsell already exists for this client.
         previous_renewal_value: result.previous_value ?? null,
-        new_renewal_value: patch.renewal_value,
-        added_value: result.added_value ?? 0,
+        // 2026-12-12: the RPC's own computed total, not patch.added_value — the frontend doesn't
+        // know the previous value reliably enough to add it itself (that's exactly the point).
+        new_renewal_value: result.new_value ?? patch.added_value,
+        added_value: result.added_value ?? patch.added_value,
         recorded_by: authenticatedUser?.id || '',
         created_at: new Date().toISOString(),
         payment_channel: patch.payment_channel,
@@ -8692,7 +8703,8 @@ export default function App() {
     patch: {
       services: ServiceType[];
       other_services: string[];
-      renewal_value: number;
+      // 2026-12-12: the amount this Upsell adds — see handleRecordRenewalUpsell's comment above.
+      added_value: number;
       added_service: ServiceType | null;
       added_other_service: string | null;
       payment_channel: RenewalPaymentChannel | null;
@@ -8708,13 +8720,14 @@ export default function App() {
       p_other_services: patch.other_services,
       p_added_service: patch.added_service,
       p_added_other_service: patch.added_other_service,
-      p_new_renewal_value: patch.renewal_value,
+      p_added_value: patch.added_value,
       p_payment_channel: patch.payment_channel,
     });
     if (error) {
       console.error('update_client_upsell_event error:', error);
       throw error;
     }
+    const result = data as { event_id?: string; added_value?: number; new_value?: number } | null;
     // Updates ONLY the edited event locally — the RPC itself touches only this one row too, no
     // other client_upsell_events row and no `clients` row is ever changed by this.
     setClientUpsellEvents((prev) =>
@@ -8722,8 +8735,10 @@ export default function App() {
         e.id === eventId
           ? {
               ...e,
-              new_renewal_value: patch.renewal_value,
-              added_value: patch.renewal_value - (e.previous_renewal_value ?? 0),
+              // 2026-12-12: use the RPC's own computed total/added_value (it alone knows this
+              // event's stored previous_renewal_value) instead of recomputing from patch here.
+              new_renewal_value: result?.new_value ?? (e.previous_renewal_value ?? 0) + patch.added_value,
+              added_value: result?.added_value ?? patch.added_value,
               payment_channel: patch.payment_channel ?? e.payment_channel,
             }
           : e
