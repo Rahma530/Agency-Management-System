@@ -204,6 +204,9 @@ interface AMQueueProps {
     label: string | null
   ) => Promise<ClientAccessAttachmentRecord>;
   onDeleteClientAccessAttachment?: (clientId: string, attachmentId: string, storagePath: string) => Promise<void>;
+  // Forwarded straight through to the embedded ClientDashboard below (same convention as
+  // briefRevisions/briefAttachments above).
+  onEnsureBriefThreadLoaded?: (briefId: string) => void;
   // Client merge (merge_clients()/merge_clients_preview() RPCs) — executive/head_of_technical
   // only, gated below via canMergeClients(currentRole). Both optional: absent
   // entirely, the Client Portfolio table's checkbox column and "Merge selected" button, and
@@ -524,6 +527,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
   onFetchClientAccessAttachments,
   onUploadClientAccessAttachment,
   onDeleteClientAccessAttachment,
+  onEnsureBriefThreadLoaded,
   onPreviewMergeClients,
   onMergeClients,
 }) => {
@@ -1747,6 +1751,7 @@ export const AMQueue: React.FC<AMQueueProps> = ({
       {/* DEDICATED CLIENT DASHBOARD MODAL */}
       {activeDashboardClient && (
         <ClientDashboard
+          onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
           client={activeDashboardClient}
           lifecyclePeriods={clientLifecyclePeriodsByClientId[activeDashboardClient.id] || []}
           renewalEvents={clientRenewalEventsByClientId[activeDashboardClient.id] || []}

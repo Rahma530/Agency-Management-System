@@ -71,6 +71,8 @@ interface CampaignManagementModuleProps {
   currentUser: UserRecord;
   briefs: BriefRecord[];
   briefRevisions?: BriefRevisionRecord[];
+  // Forwarded straight through to the embedded ClientDashboard below.
+  onEnsureBriefThreadLoaded?: (briefId: string) => void;
   tasks: TaskRecord[];
   dailyLogs: DailyLogRecord[];
   extraNotes: ExtraNoteRecord[];
@@ -272,6 +274,7 @@ export const CampaignManagementModule: React.FC<CampaignManagementModuleProps> =
   currentUser,
   briefs,
   briefRevisions = [],
+  onEnsureBriefThreadLoaded,
   tasks,
   dailyLogs,
   extraNotes,
@@ -1894,6 +1897,7 @@ export const CampaignManagementModule: React.FC<CampaignManagementModuleProps> =
 
       {activeDashboardClient && (
         <ClientDashboard
+          onEnsureBriefThreadLoaded={onEnsureBriefThreadLoaded}
           client={activeDashboardClient}
           allClients={clients}
           lifecyclePeriods={clientLifecyclePeriodsByClientId[activeDashboardClient.id] || []}

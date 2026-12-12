@@ -796,6 +796,12 @@ export default function App() {
   // unconditional full-table select here ran that check against every comment ever written, on
   // every login, by every employee — the confirmed driver of the recurring Thu-Sat CPU saturation.
   const loadedTaskThreadIdsRef = useRef<Set<string>>(new Set());
+  // Same scheme as loadedTaskThreadIdsRef, for brief_revisions/brief_attachments — keyed by
+  // brief_id. Unlike tasks, there's no "still open" subset worth bulk-loading at login: a brief's
+  // revision history/attachments are only ever looked at for ONE brief at a time (BriefEditHistory
+  // filters by brief_id, BriefAttachmentsPanel too — see ensureBriefThreadLoaded's own comment), so
+  // this starts empty and is only ever populated on demand.
+  const loadedBriefThreadIdsRef = useRef<Set<string>>(new Set());
   const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
   const [assignments, setAssignments] = useState<AssignmentRecord[]>([]);
   const [socialInsights, setSocialInsights] = useState<SocialInsightRecord[]>([]);
@@ -3809,16 +3815,25 @@ export default function App() {
     [refreshClientPortalUsers]
   );
 
-  // 2026-12-12: capped, same reasoning/index as refreshReports above — every saved revision of
-  // every brief ever edited, ordered most-recent-first by edited_at.
+  // 2026-12-12: replaced the flat 5,000-row cap with the real fix — scoped to
+  // loadedBriefThreadIdsRef (see its own comment), the same task_id-keyed convention as
+  // refreshTaskComments/refreshTaskAttachments above, just keyed by brief_id instead. Every actual
+  // consumer (BriefEditHistory via BriefRepositoryView.tsx/ServiceBriefsRoutingView.tsx,
+  // DynamicBriefForm via ClientDashboard.tsx) already filters by one brief_id/client_id+
+  // service_type at a time, never by a date range, so a flat cap was the wrong kind of limit here
+  // from the start — brief_revisions has no date column every consumer agrees on the way reports/
+  // client_comparisons/social_insights/seo_insights do. This is the poll-only fallback path (used
+  // only while the shared Realtime channel isn't SUBSCRIBED); an empty ref means nothing is loaded
+  // yet, same as loadedTaskThreadIdsRef before loadData() finishes.
   const refreshBriefRevisions = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
+    const ids = Array.from(loadedBriefThreadIdsRef.current);
+    if (ids.length === 0) {
+      setBriefRevisions([]);
+      return;
+    }
 
-    const { data, error } = await supabase
-      .from('brief_revisions')
-      .select('*')
-      .order('edited_at', { ascending: false })
-      .limit(5000);
+    const { data, error } = await supabase.from('brief_revisions').select('*').in('brief_id', ids);
     if (error) {
       console.error('Failed to refresh brief revisions from Supabase:', error);
       return;
@@ -3897,16 +3912,19 @@ export default function App() {
     [refreshBriefFieldSchemas]
   );
 
-  // 2026-12-12: capped, same reasoning/index as refreshReports above — every attachment ever
-  // uploaded to any brief, ordered most-recent-first by uploaded_at.
+  // 2026-12-12: replaced the flat 5,000-row cap with the real fix — scoped to
+  // loadedBriefThreadIdsRef, same reasoning as refreshBriefRevisions above (BriefAttachmentsPanel
+  // itself already filters by one brief_id at a time via its own `attachments.filter(a =>
+  // a.brief_id === briefId)`, so there was never a date range to window by here either).
   const refreshBriefAttachments = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
+    const ids = Array.from(loadedBriefThreadIdsRef.current);
+    if (ids.length === 0) {
+      setBriefAttachments([]);
+      return;
+    }
 
-    const { data, error } = await supabase
-      .from('brief_attachments')
-      .select('*')
-      .order('uploaded_at', { ascending: false })
-      .limit(5000);
+    const { data, error } = await supabase.from('brief_attachments').select('*').in('brief_id', ids);
     if (error) {
       console.error('Failed to refresh brief attachments from Supabase:', error);
       return;
@@ -3943,6 +3961,45 @@ export default function App() {
     },
     [refreshBriefAttachments]
   );
+
+  // On-demand backfill for ONE brief's revisions/attachments — the brief_id-keyed counterpart to
+  // ensureTaskThreadLoaded above, same shape and same reasoning: loadData() no longer bulk-loads
+  // any brief_revisions/brief_attachments at login (there's no "still open" subset to preload the
+  // way there is for tasks — every real consumer only ever looks at one brief at a time), so this
+  // is the only way either table's rows ever reach local state. Wired into DynamicBriefForm (fires
+  // whenever its existingBrief prop changes) and into BriefRepositoryView's row-expand action.
+  // Marks the id as loaded BEFORE the request resolves, same double-click protection as
+  // ensureTaskThreadLoaded; merges by id so it never clobbers a row a live Realtime event already
+  // applied.
+  const ensureBriefThreadLoaded = useCallback(async (briefId: string): Promise<void> => {
+    if (!briefId || !isSupabaseConfigured() || loadedBriefThreadIdsRef.current.has(briefId)) return;
+    loadedBriefThreadIdsRef.current.add(briefId);
+
+    const [revisionsResult, attachmentsResult] = await Promise.all([
+      supabase.from('brief_revisions').select('*').eq('brief_id', briefId),
+      supabase.from('brief_attachments').select('*').eq('brief_id', briefId),
+    ]);
+
+    if (revisionsResult.error) {
+      console.error('Failed to load revisions for brief', briefId, revisionsResult.error);
+    } else if (revisionsResult.data) {
+      setBriefRevisions((prev) => {
+        const existingIds = new Set(prev.map((r) => r.id));
+        const fresh = (revisionsResult.data as BriefRevisionRecord[]).filter((r) => !existingIds.has(r.id));
+        return fresh.length > 0 ? [...prev, ...fresh] : prev;
+      });
+    }
+
+    if (attachmentsResult.error) {
+      console.error('Failed to load attachments for brief', briefId, attachmentsResult.error);
+    } else if (attachmentsResult.data) {
+      setBriefAttachments((prev) => {
+        const existingIds = new Set(prev.map((a) => a.id));
+        const fresh = (attachmentsResult.data as BriefAttachmentRecord[]).filter((a) => !existingIds.has(a.id));
+        return fresh.length > 0 ? [...prev, ...fresh] : prev;
+      });
+    }
+  }, []);
 
   const refreshDailyLogAttachments = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
@@ -4373,16 +4430,14 @@ export default function App() {
             setBriefs((briefData as BriefRecord[]) || []);
           }
         }),
-        // 2026-12-12: capped — see refreshBriefRevisions's own comment.
+        // 2026-12-12: no longer bulk-loaded here at all — see ensureBriefThreadLoaded's own
+        // comment. Every real consumer looks at one brief at a time, so (unlike tasks, which do
+        // have a meaningful "still open" subset worth preloading) there's nothing useful to
+        // prefetch before any brief has actually been opened. loadedBriefThreadIdsRef starts
+        // empty; ensureBriefThreadLoaded fills both this and brief_attachments the moment a brief
+        // is actually viewed.
         runTask('brief revisions', async () => {
-          const { data: briefRevisionData, error: briefRevisionErr } = await supabase
-            .from('brief_revisions')
-            .select('*')
-            .order('edited_at', { ascending: false })
-            .limit(5000);
-          if (!briefRevisionErr && briefRevisionData) {
-            setBriefRevisions(briefRevisionData as BriefRevisionRecord[]);
-          }
+          setBriefRevisions([]);
         }),
         runTask('brief field schemas', async () => {
           const { data: briefFieldSchemaData, error: briefFieldSchemaErr } = await supabase
@@ -4478,21 +4533,13 @@ export default function App() {
             setRenewalOverallTargets(renewalOverallTargetData as RenewalOverallTargetRecord[]);
           }
         }),
-        // brief_attachments — RLS already scopes this to whatever briefs the caller can see
-        // (brief_attachments_select_rls mirrors briefs_select_rls exactly), so a plain select('*')
-        // never over-fetches beyond what briefs itself already returned above. RLS bounds WHICH
-        // rows, not HOW MANY though — a caller who can see many briefs over many years could still
-        // be looking at thousands of attachment rows, so 2026-12-12 added the same safety cap as
-        // refreshBriefAttachments (see its own comment).
+        // brief_attachments — same 2026-12-12 change as brief_revisions above: RLS already scopes
+        // this to whatever briefs the caller can see, but WHICH rows was never the issue — a
+        // caller who can see many briefs over many years could still be looking at thousands of
+        // attachment rows on every login, for a panel that only ever shows one brief's attachments
+        // at a time. No longer bulk-loaded here; ensureBriefThreadLoaded fills this on demand.
         runTask('brief attachments', async () => {
-          const { data: briefAttachmentData, error: briefAttachmentErr } = await supabase
-            .from('brief_attachments')
-            .select('*')
-            .order('uploaded_at', { ascending: false })
-            .limit(5000);
-          if (!briefAttachmentErr && briefAttachmentData) {
-            setBriefAttachments(briefAttachmentData as BriefAttachmentRecord[]);
-          }
+          setBriefAttachments([]);
         }),
         // daily_log_attachments — paginated (fetchAllRows), same proportional-growth reasoning as
         // daily_logs itself (grows with headcount * days logged).
@@ -10567,6 +10614,7 @@ export default function App() {
                 />
                 {myWorkHubDashboardClient && (
                   <ClientDashboard
+                    onEnsureBriefThreadLoaded={ensureBriefThreadLoaded}
                     client={myWorkHubDashboardClient}
                     initialTab={myWorkHubDashboardInitialTab}
                     lifecyclePeriods={clientLifecyclePeriodsByClientId[myWorkHubDashboardClient.id] || []}
@@ -10663,6 +10711,7 @@ export default function App() {
                 />
                 {headOfSalesDashboardClient && (
                   <ClientDashboard
+                    onEnsureBriefThreadLoaded={ensureBriefThreadLoaded}
                     client={headOfSalesDashboardClient}
                     lifecyclePeriods={clientLifecyclePeriodsByClientId[headOfSalesDashboardClient.id] || []}
                     renewalEvents={clientRenewalEventsByClientId[headOfSalesDashboardClient.id] || []}
@@ -10763,6 +10812,7 @@ export default function App() {
                   />
                 ) : (
                   <AMQueue
+                    onEnsureBriefThreadLoaded={ensureBriefThreadLoaded}
                     clients={clients}
                     clientLifecyclePeriodsByClientId={clientLifecyclePeriodsByClientId}
                     clientRenewalEventsByClientId={clientRenewalEventsByClientId}
@@ -10890,6 +10940,7 @@ export default function App() {
             {activeTab === 'service_briefs' && (
               <div className="space-y-6">
                 <ServiceBriefsRoutingView
+                  onEnsureBriefThreadLoaded={ensureBriefThreadLoaded}
                   currentUser={currentUser}
                   clients={clients}
                   clientLifecyclePeriodsByClientId={clientLifecyclePeriodsByClientId}
@@ -11153,6 +11204,7 @@ export default function App() {
             {activeTab === 'campaigns' && (
               <div className="space-y-6">
                 <CampaignManagementModule
+                  onEnsureBriefThreadLoaded={ensureBriefThreadLoaded}
                   campaigns={campaigns}
                   clients={clients}
                   clientLifecyclePeriodsByClientId={clientLifecyclePeriodsByClientId}
