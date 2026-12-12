@@ -4503,13 +4503,21 @@ export default function App() {
         // unambiguous client. Sets state even on an empty result (no ">0" guard, unlike most of
         // loadData's fetches) since chat has no demo seed data to protect — a real employee
         // with zero messages should see zero, not a stale local echo.
+        //
+        // 2026-12-12: bounded to the 500 most recent messages (was unbounded — a user's entire
+        // all-time chat history across every conversation, on every mount AND on every poll tick
+        // below, every 20s, for every logged-in employee all day — the same unbounded-growth
+        // pattern found and fixed in refreshNotifications, but worse here since this one is an
+        // unconditional poll, not event-gated). Descending + limit, then reversed in JS, since an
+        // ascending-order LIMIT would keep the OLDEST messages instead of the most recent ones.
         const { data: chatData, error: chatErr } = await supabaseRaw
           .from('chat_messages')
           .select('*')
           .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
-          .order('created_at', { ascending: true });
+          .order('created_at', { ascending: false })
+          .limit(500);
         if (!cancelled && !chatErr && chatData) {
-          setChatMessages(chatData as ChatMessageRecord[]);
+          setChatMessages((chatData as ChatMessageRecord[]).slice().reverse());
         }
       } catch (err) {
         console.warn('Failed to load chat_messages:', err);
@@ -4790,14 +4798,18 @@ export default function App() {
 
     let cancelled = false;
 
+    // 2026-12-12: bounded to the 500 most recent messages — see the matching initial-load fetch
+    // above for why (unconditional 20s poll, every employee, all day, was otherwise re-fetching
+    // each user's entire all-time chat history on every single tick).
     const refetchChatMessages = async () => {
       const { data, error } = await supabaseRaw
         .from('chat_messages')
         .select('*')
         .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
-        .order('created_at', { ascending: true });
+        .order('created_at', { ascending: false })
+        .limit(500);
       if (!cancelled && !error) {
-        setChatMessages((data as ChatMessageRecord[]) || []);
+        setChatMessages(((data as ChatMessageRecord[]) || []).slice().reverse());
       }
     };
 
