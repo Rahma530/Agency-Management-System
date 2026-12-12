@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { getRoleInfo } from '../data/roles';
 import { isActiveEmployee } from '../lib/permissions';
 import type { UserRecord } from '../types/database';
+import { getErrorMessage } from '../lib/errorMessage';
 
 interface Props {
   employees: UserRecord[];
@@ -41,7 +42,7 @@ export function EmployeeImpersonation({ employees, onClose, onStart }: Props) {
     try {
       await onStart(employee);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start the impersonation session.');
+      setError(getErrorMessage(err, 'Could not start the impersonation session.'));
       setBusy(false);
     }
     // No finally-set busy(false) on success: onStart tears down this admin session and this

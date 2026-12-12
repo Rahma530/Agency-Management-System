@@ -67,6 +67,7 @@ import { DailyLogAttachmentsList } from './DailyLogAttachmentsList';
 import { DateRangeFilterControl } from './DateRangeFilterControl';
 import { TaskAttachmentPicker } from './TaskAttachmentPicker';
 import { TaskDeleteConfirmModal } from './TaskDeleteConfirmModal';
+import { getErrorMessage } from '../lib/errorMessage';
 
 interface DailyOperationsModuleProps {
   tasks: TaskRecord[];
@@ -249,7 +250,7 @@ export const DailyOperationsModule: React.FC<DailyOperationsModuleProps> = ({
       }
       setDeleteModalTaskIds(null);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Unable to delete the selected task(s).');
+      setDeleteError(getErrorMessage(err, 'Unable to delete the selected task(s).'));
     } finally {
       setIsDeletingTasks(false);
     }

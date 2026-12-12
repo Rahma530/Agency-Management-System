@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { getRoleInfo } from '../data/roles';
 import { isDeactivatedEmployee } from '../lib/permissions';
 import type { UserRecord } from '../types/database';
+import { getErrorMessage } from '../lib/errorMessage';
 
 export interface TestAccountStatus {
   status: 'ready' | 'pending';
@@ -96,7 +97,7 @@ export function EmployeeTestingMode({ employees, onClose, onInspect, onSetup, on
     if (!id) return;
     setBusy(true);
     try { setAccount(await onInspect(id)); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Could not check account status.'); }
+    catch (err) { setError(getErrorMessage(err, 'Could not check account status.')); }
     finally { setBusy(false); }
   };
 
@@ -105,7 +106,7 @@ export function EmployeeTestingMode({ employees, onClose, onInspect, onSetup, on
     setBusy(true);
     setError('');
     try { setAccount(await onSetup(employee.id, password)); setPassword(''); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Could not set up account.'); }
+    catch (err) { setError(getErrorMessage(err, 'Could not set up account.')); }
     finally { setBusy(false); }
   };
 
@@ -119,7 +120,7 @@ export function EmployeeTestingMode({ employees, onClose, onInspect, onSetup, on
       setAccount(status);
       setGeneratedPassword(temporaryPassword);
       setCopied(false);
-    } catch (err) { setError(err instanceof Error ? err.message : 'Could not generate a test password.'); }
+    } catch (err) { setError(getErrorMessage(err, 'Could not generate a test password.')); }
     finally { setBusy(false); }
   };
 
@@ -128,7 +129,7 @@ export function EmployeeTestingMode({ employees, onClose, onInspect, onSetup, on
     setBusy(true);
     setError('');
     try { await onStart(employee, account); }
-    catch (err) { setError(err instanceof Error ? err.message : 'Could not start test login.'); setBusy(false); }
+    catch (err) { setError(getErrorMessage(err, 'Could not start test login.')); setBusy(false); }
   };
 
   return (

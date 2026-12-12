@@ -221,6 +221,7 @@ import { GlobalSearch } from './components/GlobalSearch';
 import { LiveActivityFeed } from './components/LiveActivityFeed';
 import { MiniChat } from './components/MiniChat';
 import { AIAssistantWidget } from './components/AIAssistantWidget';
+import { getErrorMessage } from './lib/errorMessage';
 
 export type AppModule = AppModuleId;
 
@@ -6777,7 +6778,7 @@ export default function App() {
     } catch (err) {
       console.error('Supabase task update error:', err);
       if (persistedAnyChange) {
-        const detail = err instanceof Error ? err.message : 'Unknown Supabase error.';
+        const detail = getErrorMessage(err, 'Unknown Supabase error.');
         throw new Error(`Some task changes were saved, but the full update did not finish: ${detail} You can retry safely.`);
       }
       throw err;

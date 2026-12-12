@@ -132,6 +132,7 @@ import { KanbanTaskCardContent } from './KanbanTaskCard';
 import { TaskTypeManager } from './TaskTypeManager';
 import { TaskTypeInlineManager } from './TaskTypeInlineManager';
 import { PlatformManager } from './PlatformManager';
+import { getErrorMessage } from '../lib/errorMessage';
 
 interface CrossTeamTaskBoardProps {
   tasks: TaskRecord[];
@@ -846,7 +847,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       }
       setDeleteModalTaskIds(null);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Unable to delete the selected task(s).');
+      setDeleteError(getErrorMessage(err, 'Unable to delete the selected task(s).'));
     } finally {
       setIsDeletingTasks(false);
     }
@@ -913,7 +914,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
         if (!cancelled) setTaskEvents(rows);
       })
       .catch((err) => {
-        if (!cancelled) setTaskEventsError(err instanceof Error ? err.message : 'Unable to load task history.');
+        if (!cancelled) setTaskEventsError(getErrorMessage(err, 'Unable to load task history.'));
       })
       .finally(() => {
         if (!cancelled) setIsLoadingTaskEvents(false);
@@ -952,7 +953,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
         setLegacyAssigneeLog(assigneeLog);
       })
       .catch((err) => {
-        if (!cancelled) setLegacyHistoryError(err instanceof Error ? err.message : 'Unable to load older history.');
+        if (!cancelled) setLegacyHistoryError(getErrorMessage(err, 'Unable to load older history.'));
       })
       .finally(() => {
         if (!cancelled) setIsLoadingLegacyHistory(false);
@@ -2192,7 +2193,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
         }
       }
     } catch (err) {
-      setAssigneeActionError(err instanceof Error ? err.message : 'Unable to add this assignee.');
+      setAssigneeActionError(getErrorMessage(err, 'Unable to add this assignee.'));
     } finally {
       setIsSavingAssignees(false);
     }
@@ -2208,7 +2209,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       });
       setAddAssigneeSuggestion(null);
     } catch (err) {
-      setAssigneeActionError(err instanceof Error ? err.message : 'Unable to apply the suggested date and hours.');
+      setAssigneeActionError(getErrorMessage(err, 'Unable to apply the suggested date and hours.'));
     } finally {
       setIsApplyingAddAssigneeSuggestion(false);
     }
@@ -2222,7 +2223,7 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
       const currentIds = resolveTaskAssigneeIds(selectedTaskDetails.id, taskAssignees, selectedTaskDetails.assigned_to);
       await onUpdateTask(selectedTaskDetails.id, {}, currentIds.filter((id) => id !== userId));
     } catch (err) {
-      setAssigneeActionError(err instanceof Error ? err.message : 'Unable to remove this assignee.');
+      setAssigneeActionError(getErrorMessage(err, 'Unable to remove this assignee.'));
     } finally {
       setIsSavingAssignees(false);
     }
