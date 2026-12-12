@@ -7937,6 +7937,23 @@ export default function App() {
     // to decide which clients belong to an agent-scoped subject) is not refetched here — only the
     // five inputs this function's own metrics computation reads (clients, campaigns, tasks,
     // social_insights, seo_insights) are. Membership itself going live too is a separate change.
+    //
+    // 2026-12-12 fix (found during the reports/insights unbounded-fetch audit, PR #476's own
+    // follow-up): social_insights/seo_insights here were still select('*').in('client_id', ...)
+    // with NO date bound at all — every week of history ever logged for every scoped client, on
+    // every single "Generate AI Summary"/"Generate Comparison" click. This predates #476 (added
+    // 2026-10-20) and wasn't one of the call sites that PR touched. Still must stay a FRESH
+    // from-the-database read, not state (see this function's own comment above on why the
+    // reuse-shortcut was removed), but it only ever needs the exact period(s) being
+    // compared/summarized — bounded below to current/previous's own combined date range, same
+    // week_start_date column ensureSocialInsightsSince/ensureSeoInsightsSince already window on.
+    const periodWindowStart = previous && previous.range.start < current.range.start
+      ? previous.range.start
+      : current.range.start;
+    const periodWindowEnd = previous && previous.range.end > current.range.end
+      ? previous.range.end
+      : current.range.end;
+
     let freshClients = scopedClients;
     let freshCampaigns = campaigns;
     let freshTasks = tasks;
@@ -7949,8 +7966,14 @@ export default function App() {
         supabaseRaw.from('clients').select(NON_SENSITIVE_CLIENT_COLUMNS).in('id', clientIds),
         supabaseRaw.from('campaigns').select('*').in('client_id', clientIds),
         supabaseRaw.from('tasks').select('*').in('client_id', clientIds),
-        supabase.from('social_insights').select('*').in('client_id', clientIds),
-        supabase.from('seo_insights').select('*').in('client_id', clientIds),
+        // 'date', not 'week_start_date', for social_insights — matches refreshSocialInsights's own
+        // windowing column and aggregateSocialMetrics's own inRange(i.date, range) filter below.
+        supabase.from('social_insights').select('*').in('client_id', clientIds)
+          .gte('date', periodWindowStart).lte('date', periodWindowEnd),
+        // seo_insights windows by week_start_date instead — matches refreshSeoInsights and
+        // aggregateSeoMetrics's own inRange(i.week_start_date, range) filter below.
+        supabase.from('seo_insights').select('*').in('client_id', clientIds)
+          .gte('week_start_date', periodWindowStart).lte('week_start_date', periodWindowEnd),
       ]);
       const fetchError =
         clientsRes.error || campaignsRes.error || tasksRes.error || socialRes.error || seoRes.error;
