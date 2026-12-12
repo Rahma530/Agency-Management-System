@@ -13,11 +13,12 @@
 -- before (that's still only ever changed by a human via Edit Client; nothing here changes that).
 --
 -- Fix: both record_client_upsell and update_client_upsell_event now take p_added_value instead of
--- p_new_renewal_value. This is a straight rename of an existing parameter (same position, same
--- type, same argument count as the live 7-arg signature from 20270241000000) — unlike adding a
--- new trailing parameter (20270240000000's own note on why THAT needed a DROP first), renaming an
--- existing IN parameter's name while keeping its type/position is safe with a plain
--- CREATE OR REPLACE; Postgres does not treat it as a new overload.
+-- p_new_renewal_value. Correction (2026-12-12, confirmed against the live DB): renaming an
+-- existing IN parameter is NOT safe with a plain CREATE OR REPLACE after all — Postgres rejects it
+-- with "cannot change name of input parameter ... HINT: Use DROP FUNCTION ... first" (error
+-- 42P13), same requirement as adding a new trailing parameter (20270240000000's note on that
+-- case), just a different trigger. Both functions are therefore explicitly DROPped (by their
+-- current/old 7-arg signature, p_new_renewal_value included) before being recreated below.
 --
 -- record_client_upsell: removes the "new value can't be lower than current" check entirely (it no
 -- longer makes sense — an added value is validated as simply > 0 instead) and computes
@@ -44,6 +45,9 @@
 -- Rollback: re-apply 20270241000000_upsell_new_client_payment_channel_idempotent.sql's two
 -- function bodies (back to taking p_new_renewal_value as the total, chained off renewal events).
 begin;
+
+drop function if exists public.record_client_upsell(text, text[], text[], text, text, numeric, text);
+drop function if exists public.update_client_upsell_event(text, text[], text[], text, text, numeric, text);
 
 create or replace function public.record_client_upsell(
   p_client_id text,
