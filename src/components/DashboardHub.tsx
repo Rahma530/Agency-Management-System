@@ -36,6 +36,12 @@ interface DashboardHubProps {
   assignments: AssignmentRecord[];
   briefs: BriefRecord[];
   onNavigateToModule?: (module: AppModuleId, prefillAssigneeName?: string) => void;
+  // On-demand backfill for social_insights/seo_insights beyond App.tsx's default rolling window
+  // (TREND_INSIGHTS_WINDOW_DAYS) — see App.tsx's ensureSocialInsightsSince/ensureSeoInsightsSince
+  // and DepartmentComparisonPanel's own effect that calls these with its granularity picker's
+  // resolved period start. Optional so a caller that hasn't wired this still renders.
+  onEnsureSocialInsightsSince?: (sinceIso: string) => void;
+  onEnsureSeoInsightsSince?: (sinceIso: string) => void;
 }
 
 export const DashboardHub: React.FC<DashboardHubProps> = ({
@@ -50,6 +56,8 @@ export const DashboardHub: React.FC<DashboardHubProps> = ({
   assignments,
   briefs,
   onNavigateToModule,
+  onEnsureSocialInsightsSince,
+  onEnsureSeoInsightsSince,
 }) => {
   const scopedClients = useMemo(
     () => resolveClientsForSubject(currentUser, clients, assignments),
@@ -67,6 +75,8 @@ export const DashboardHub: React.FC<DashboardHubProps> = ({
         socialInsights={socialInsights}
         seoInsights={seoInsights}
         users={users}
+        onEnsureSocialInsightsSince={onEnsureSocialInsightsSince}
+        onEnsureSeoInsightsSince={onEnsureSeoInsightsSince}
       />
     );
   }
@@ -82,6 +92,8 @@ export const DashboardHub: React.FC<DashboardHubProps> = ({
         socialInsights={socialInsights}
         seoInsights={seoInsights}
         users={users}
+        onEnsureSocialInsightsSince={onEnsureSocialInsightsSince}
+        onEnsureSeoInsightsSince={onEnsureSeoInsightsSince}
       />
     );
   }

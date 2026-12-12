@@ -776,6 +776,13 @@ export default function App() {
   const reportsFullyLoadedRef = useRef(false);
   const clientComparisonsWindowStartRef = useRef<string>('');
   const clientComparisonsFullyLoadedRef = useRef(false);
+  // social_insights/seo_insights started on a fixed wide margin (TREND_INSIGHTS_WINDOW_DAYS) sized
+  // from their one consumer's provable worst case. Real per-period backfill (ensureSocialInsightsSince/
+  // ensureSeoInsightsSince below, wired into DepartmentComparisonPanel's granularity picker) is the
+  // actual fix — whatever period someone picks loads that period's own data, matching
+  // reports/client_comparisons above, rather than relying on the margin covering every case forever.
+  const socialInsightsWindowStartRef = useRef<string>('');
+  const seoInsightsWindowStartRef = useRef<string>('');
   // Same *WindowStartRef scheme, for the Closed task-board column only (see
   // fetchTasksWindowed/fetchClosedTasksInRange in lib/supabase.ts and ensureClosedTasksInRange
   // below) — holds the earliest 'completed_at' date currently covered for CLOSED tasks in state.
@@ -3576,21 +3583,46 @@ export default function App() {
   );
 
   // 2026-12-12: windowed (replaced an earlier flat 5,000-row cap, dropped for the same reason as
-  // reports/client_comparisons — see refreshReports's own comment) — see TREND_INSIGHTS_WINDOW_DAYS'
-  // own comment for why 400 days is provably enough for this table's one real local-state consumer.
-  // No backfill helper needed: unlike reports/client_comparisons, no screen ever asks this state
-  // for an older/custom range.
+  // reports/client_comparisons — see refreshReports's own comment). TREND_INSIGHTS_WINDOW_DAYS is
+  // only the starting default; ensureSocialInsightsSince below is the REAL fix, wired into
+  // DepartmentComparisonPanel's granularity picker so whichever period someone actually selects
+  // loads that period's own data on demand — matching reports/client_comparisons above — rather
+  // than leaning on a fixed margin to cover every case.
   const refreshSocialInsights = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
-    const { data, error } = await fetchRowsSince<SocialInsightRecord>(
-      supabase, 'social_insights', 'date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
-    );
+    const sinceIso = socialInsightsWindowStartRef.current || isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS);
+    const { data, error } = await fetchRowsSince<SocialInsightRecord>(supabase, 'social_insights', 'date', sinceIso);
     if (error) {
       console.error('Failed to refresh social insights from Supabase:', error);
       return;
     }
 
     setSocialInsights(data || []);
+    socialInsightsWindowStartRef.current = sinceIso;
+  }, []);
+
+  // On-demand backfill for social_insights — the period-keyed counterpart to
+  // ensureReportsSince/ensureClientComparisonsSince. DepartmentComparisonPanel calls this with
+  // whichever period.range.start its granularity picker resolves to, so a 'yearly' pick (or any
+  // future range further back than today's margin covers) loads exactly what it needs instead of
+  // depending on TREND_INSIGHTS_WINDOW_DAYS alone.
+  const ensureSocialInsightsSince = useCallback(async (sinceIso: string): Promise<void> => {
+    if (!isSupabaseConfigured()) return;
+    if (!sinceIso || sinceIso >= socialInsightsWindowStartRef.current) return;
+
+    const gapEnd = new Date(socialInsightsWindowStartRef.current);
+    gapEnd.setDate(gapEnd.getDate() - 1);
+    const gapEndIso = gapEnd.toISOString().slice(0, 10);
+
+    const { data, error } = await fetchRowsInRange<SocialInsightRecord>(
+      supabase, 'social_insights', 'date', sinceIso, gapEndIso
+    );
+    if (error) {
+      console.error('Failed to backfill older social insights from Supabase:', error);
+      return;
+    }
+    setSocialInsights((current) => [...(data || []), ...current]);
+    socialInsightsWindowStartRef.current = sinceIso;
   }, []);
 
   const applySocialInsightRealtimeChange = useCallback(
@@ -3622,22 +3654,43 @@ export default function App() {
     [refreshSocialInsights]
   );
 
-  // 2026-12-12: windowed, same reasoning as refreshSocialInsights above. Windowed by
-  // week_start_date specifically (not created_at) — aggregateSeoMetrics in reportingEngine.ts
-  // filters periodicRows by week_start_date, so that's the column that must stay inside the
-  // window for the dashboard's aggregation to see complete data for its period.
+  // 2026-12-12: windowed, same reasoning as refreshSocialInsights above (ensureSeoInsightsSince
+  // below is the real per-period fix). Windowed by week_start_date specifically (not created_at)
+  // — aggregateSeoMetrics in reportingEngine.ts filters periodicRows by week_start_date, so that's
+  // the column that must stay inside the window for the dashboard's aggregation to see complete
+  // data for its period.
   const refreshSeoInsights = useCallback(async (): Promise<void> => {
     if (!isSupabaseConfigured()) return;
-
-    const { data, error } = await fetchRowsSince<SeoInsightRecord>(
-      supabase, 'seo_insights', 'week_start_date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
-    );
+    const sinceIso = seoInsightsWindowStartRef.current || isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS);
+    const { data, error } = await fetchRowsSince<SeoInsightRecord>(supabase, 'seo_insights', 'week_start_date', sinceIso);
     if (error) {
       console.error('Failed to refresh SEO insights from Supabase:', error);
       return;
     }
 
     setSeoInsights(data || []);
+    seoInsightsWindowStartRef.current = sinceIso;
+  }, []);
+
+  // On-demand backfill for seo_insights — same role as ensureSocialInsightsSince above, keyed by
+  // week_start_date to match refreshSeoInsights.
+  const ensureSeoInsightsSince = useCallback(async (sinceIso: string): Promise<void> => {
+    if (!isSupabaseConfigured()) return;
+    if (!sinceIso || sinceIso >= seoInsightsWindowStartRef.current) return;
+
+    const gapEnd = new Date(seoInsightsWindowStartRef.current);
+    gapEnd.setDate(gapEnd.getDate() - 1);
+    const gapEndIso = gapEnd.toISOString().slice(0, 10);
+
+    const { data, error } = await fetchRowsInRange<SeoInsightRecord>(
+      supabase, 'seo_insights', 'week_start_date', sinceIso, gapEndIso
+    );
+    if (error) {
+      console.error('Failed to backfill older SEO insights from Supabase:', error);
+      return;
+    }
+    setSeoInsights((current) => [...(data || []), ...current]);
+    seoInsightsWindowStartRef.current = sinceIso;
   }, []);
 
   const applySeoInsightRealtimeChange = useCallback(
@@ -4632,23 +4685,28 @@ export default function App() {
       ]);
 
       // Batch 6 — Reporting Engine feeds + portal/meeting tables.
+      const trendInsightsWindowStart = isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS);
       await Promise.all([
         // 2026-12-12: windowed — see refreshSocialInsights's own comment (TREND_INSIGHTS_WINDOW_DAYS).
+        // ensureSocialInsightsSince (wired into DepartmentComparisonPanel) backfills on demand.
         runTask('social insights', async () => {
           const { data: socialInsightData, error: socialInsightErr } = await fetchRowsSince<SocialInsightRecord>(
-            supabase, 'social_insights', 'date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
+            supabase, 'social_insights', 'date', trendInsightsWindowStart
           );
           if (!socialInsightErr && socialInsightData) {
             setSocialInsights(socialInsightData);
+            socialInsightsWindowStartRef.current = trendInsightsWindowStart;
           }
         }),
-        // Windowed by week_start_date — see refreshSeoInsights's own comment.
+        // Windowed by week_start_date — see refreshSeoInsights's own comment. ensureSeoInsightsSince
+        // backfills on demand.
         runTask('seo insights', async () => {
           const { data: seoInsightData, error: seoInsightErr } = await fetchRowsSince<SeoInsightRecord>(
-            supabase, 'seo_insights', 'week_start_date', isoDateDaysAgo(TREND_INSIGHTS_WINDOW_DAYS)
+            supabase, 'seo_insights', 'week_start_date', trendInsightsWindowStart
           );
           if (!seoInsightErr && seoInsightData) {
             setSeoInsights(seoInsightData);
+            seoInsightsWindowStartRef.current = trendInsightsWindowStart;
           }
         }),
         // 2026-12-12: windowed (replaced the flat 5,000-row cap) — see refreshReports's own
@@ -10469,6 +10527,8 @@ export default function App() {
                   assignments={assignments}
                   briefs={briefs}
                   onNavigateToModule={handleNavigateToModule}
+                  onEnsureSocialInsightsSince={ensureSocialInsightsSince}
+                  onEnsureSeoInsightsSince={ensureSeoInsightsSince}
                 />
               </div>
             )}
