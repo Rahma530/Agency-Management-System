@@ -126,6 +126,7 @@ import {
 import { isTaskDone } from '../lib/taskLifecycle';
 import { getTodayStr } from '../lib/employeeWork';
 import { BriefFieldSchemaEditor } from './BriefFieldSchemaEditor';
+import { getErrorMessage } from '../lib/errorMessage';
 
 const UNASSIGN_SELECTION = '__unassigned__';
 
@@ -1068,7 +1069,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
       await onUpdateClientDetails(client.id, { services: nextServices, other_services: nextOtherServices });
       setUpsellSelection('');
     } catch (err) {
-      setUpsellError(err instanceof Error ? err.message : 'Could not add this service. Please try again.');
+      setUpsellError(getErrorMessage(err, 'Could not add this service. Please try again.'));
     } finally {
       setIsSavingUpsell(false);
     }
@@ -2255,7 +2256,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                                   setIsEditingChurnReason(false);
                                 } catch (err) {
                                   setChurnReasonEditError(
-                                    err instanceof Error ? err.message : 'Could not save this reason.'
+                                    getErrorMessage(err, 'Could not save this reason.')
                                   );
                                 } finally {
                                   setIsSavingChurnReason(false);
@@ -2883,7 +2884,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                           try {
                             await onRemovePortalLogin(client.id);
                           } catch (err) {
-                            window.alert(err instanceof Error ? err.message : 'Could not remove the portal login.');
+                            window.alert(getErrorMessage(err, 'Could not remove the portal login.'));
                           } finally {
                             setIsRemovingPortalLogin(false);
                           }
@@ -2951,7 +2952,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                             try {
                               await onGeneratePortalLink(client.id);
                             } catch (err) {
-                              window.alert(err instanceof Error ? err.message : 'Could not generate the portal link.');
+                              window.alert(getErrorMessage(err, 'Could not generate the portal link.'));
                             } finally {
                               setIsGeneratingPortalLink(false);
                             }
@@ -2994,7 +2995,7 @@ export const ClientDashboard: React.FC<ClientDashboardProps> = ({
                               try {
                                 await onRevokePortalLink(client.id);
                               } catch (err) {
-                                window.alert(err instanceof Error ? err.message : 'Could not revoke the portal link.');
+                                window.alert(getErrorMessage(err, 'Could not revoke the portal link.'));
                               } finally {
                                 setIsRevokingPortalLink(false);
                               }

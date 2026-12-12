@@ -1,5 +1,6 @@
 import { TaskRecord, TaskAssigneeRecord, TaskStatus, UserRecord, ClientRecord } from '../types/database';
 import { canCloseTask, canSubmitTaskForClosing, canEditTaskAssignees } from './taskLifecycle';
+import { getErrorMessage } from './errorMessage';
 
 // ClickUp-style bulk actions in CrossTeamTaskBoard.tsx's Table view. Every predicate here mirrors
 // the EXACT same gate the single-task UI already applies (handleMoveStatus's own closing check,
@@ -65,7 +66,7 @@ export const runBulkTaskAction = async (
       await options.perform(taskId);
       outcomes.push({ taskId, status: 'succeeded' });
     } catch (err) {
-      outcomes.push({ taskId, status: 'failed', reason: err instanceof Error ? err.message : 'Unknown error.' });
+      outcomes.push({ taskId, status: 'failed', reason: getErrorMessage(err, 'Unknown error.') });
     }
   }
   return outcomes;

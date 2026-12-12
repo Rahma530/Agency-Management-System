@@ -23,6 +23,7 @@ import { isPendingEmployee, isActiveEmployee, isDeactivatedEmployee, canManageEm
 import { getOperationalTeams } from '../lib/departmentStaffing';
 import { isTaskDone } from '../lib/taskLifecycle';
 import { RolesAndDepartmentsAdmin } from './RolesAndDepartmentsAdmin';
+import { getErrorMessage } from '../lib/errorMessage';
 
 // Sentinel option values for the Add Employee form's Role/Team selects — never a real role id or
 // team value (both are validated against the DB's own id-shape/uniqueness constraints, which
@@ -213,7 +214,7 @@ export const EmployeeAdminHub: React.FC<EmployeeAdminHubProps> = ({
       const result = await onSendInvitation(employee.id);
       setInvitationResult({ employee, ...result });
     } catch (err) {
-      setInvitationError(err instanceof Error ? err.message : 'Could not send the invitation.');
+      setInvitationError(getErrorMessage(err, 'Could not send the invitation.'));
     } finally {
       setSendingInvitationId(null);
     }
@@ -226,7 +227,7 @@ export const EmployeeAdminHub: React.FC<EmployeeAdminHubProps> = ({
     try {
       await onConfirmPortalEntry(employee.id);
     } catch (err) {
-      setPortalEntryError(err instanceof Error ? err.message : 'Could not confirm employee portal entry.');
+      setPortalEntryError(getErrorMessage(err, 'Could not confirm employee portal entry.'));
     } finally {
       setConfirmingPortalEntryId(null);
     }

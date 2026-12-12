@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Merge, Search, X } from 'lucide-react';
 import { ClientRecord, UserRecord } from '../types/database';
+import { getErrorMessage } from '../lib/errorMessage';
 
 type PreviewTable = { moved?: number; deleted_duplicates?: number; count?: number };
 type PreviewResult = Record<string, PreviewTable>;
@@ -104,7 +105,7 @@ export const MergeClientsModal: React.FC<MergeClientsModalProps> = ({
       setResult(outcome);
       setStep('result');
     } catch (err) {
-      setMergeError(err instanceof Error ? err.message : 'Unable to merge these clients.');
+      setMergeError(getErrorMessage(err, 'Unable to merge these clients.'));
     } finally {
       setIsMerging(false);
     }

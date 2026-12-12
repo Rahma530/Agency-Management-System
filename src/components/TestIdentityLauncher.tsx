@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Copy, Check, X } from 'lucide-react';
+import { getErrorMessage } from '../lib/errorMessage';
 
 // Testing Portal (simplified flow) — see supabase/functions/test-identity-service/index.ts and
 // supabase/migrations/20270201000000_test_identity_foundation.sql for the full picture. This is
@@ -65,7 +66,7 @@ export function TestIdentityLauncher({ onClose, onCreate, onCloseSession }: Prop
       const result = await onCreate(targetRole);
       setSession(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create the test identity.');
+      setError(getErrorMessage(err, 'Could not create the test identity.'));
     } finally {
       setBusy(false);
     }
@@ -79,7 +80,7 @@ export function TestIdentityLauncher({ onClose, onCreate, onCloseSession }: Prop
       await onCloseSession(session.sessionId);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not close the test session.');
+      setError(getErrorMessage(err, 'Could not close the test session.'));
       setBusy(false);
     }
   };

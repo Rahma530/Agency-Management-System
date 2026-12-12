@@ -53,6 +53,7 @@ import { DailyLogClientPicker } from './DailyLogClientPicker';
 import { DailyLogEditModal } from './DailyLogEditModal';
 import { DateRangeFilterControl } from './DateRangeFilterControl';
 import { TaskDeleteConfirmModal } from './TaskDeleteConfirmModal';
+import { getErrorMessage } from '../lib/errorMessage';
 
 interface MyWorkHubProps {
   currentUser: UserRecord;
@@ -250,7 +251,7 @@ export const MyWorkHub: React.FC<MyWorkHubProps> = ({
       await onHardDeleteTasks(deleteModalTaskIds);
       setDeleteModalTaskIds(null);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Unable to delete the selected task(s).');
+      setDeleteError(getErrorMessage(err, 'Unable to delete the selected task(s).'));
     } finally {
       setIsDeletingTasks(false);
     }
