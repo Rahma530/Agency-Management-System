@@ -4459,7 +4459,14 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                   <select
                     disabled={!!activeRecovery}
                     value={newTeam}
-                    onChange={(e) => setNewTeam(e.target.value)}
+                    onChange={(e) => {
+                      // Same fix/reasoning as the Edit Task Team select below — clears any
+                      // already-picked assignees from the previous team so a cross-team assignee
+                      // (e.g. an Account Management employee left selected after switching Team to
+                      // Creative & Design) can't be carried over silently.
+                      setNewTeam(e.target.value);
+                      setNewAssigneeIds([]);
+                    }}
                     className="w-full px-3 py-2 rounded-xl text-xs bg-stone-900 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
                   >
                     {taskFormTeams.map((t) => (
@@ -4830,7 +4837,22 @@ export const CrossTeamTaskBoard: React.FC<CrossTeamTaskBoardProps> = ({
                   </label>
                   <select
                     value={editTeam}
-                    onChange={(e) => setEditTeam(e.target.value)}
+                    onChange={(e) => {
+                      // 2026-12-12 fix: without this, switching Team here doesn't clear
+                      // editAssigneeIds — editAssigneeOptions below unions editTeamAssignees (the
+                      // NEWLY selected team's roster) with whoever is already in editAssigneeIds
+                      // (so an existing assignee never silently disappears from the list when you
+                      // just open the modal). That's the right behavior when the team hasn't
+                      // changed, but it means an assignee from the OLD team stays checked and
+                      // visible after you deliberately switch teams here — e.g. an Account
+                      // Management employee still shown as a selected assignee once Team is
+                      // changed to Creative & Design. Clearing on an actual team change (this
+                      // onChange only fires on a real user edit, never on the initial
+                      // setEditTeam(task.team) when the modal opens) forces a fresh pick from the
+                      // new team's real roster instead.
+                      setEditTeam(e.target.value);
+                      setEditAssigneeIds([]);
+                    }}
                     className="w-full px-3 py-2 rounded-xl text-xs bg-stone-900 border border-stone-800 text-white focus:outline-none focus:border-purple-500"
                   >
                     {taskFormTeams.map((t) => (
