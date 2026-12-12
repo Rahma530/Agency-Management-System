@@ -2238,6 +2238,18 @@ export default function App() {
   // a real change, with the shared channel's own poll only as a true fallback. chat_messages is
   // deliberately NOT included here — see that polling effect's own comment on the confirmed silent
   // Realtime delivery failure that made polling the considered choice there, not an oversight.
+  // 2026-12-12: bounded to the 200 most recent rows (was unbounded — every employee's ENTIRE
+  // notification history, re-fetched on every single `notifications` change company-wide, since
+  // this table's realtime subscription has no onPayload/row filter — see useConsolidatedRealtimeSync
+  // below). Confirmed as a major, compounding contributor to sustained near-100% CPU: this query's
+  // cost grows forever with each employee's tenure, and it re-runs for every connected tab on every
+  // notification insert anywhere in the company, which spikes hard exactly when many employees are
+  // active at once (e.g. the start of the workday) generating bursts of task-status notifications.
+  // Safe to bound: mergeNotificationsPreservingLocalReads already keeps any previously-loaded
+  // notification that isn't in the latest batch (see its own definition above), so older,
+  // already-seen notifications/unread state are never dropped from local state by this limit —
+  // only how much gets re-fetched on each sync shrinks. Matches the identical, already-safe
+  // .limit(50) pattern refreshActivities (just below) already uses for the same reason.
   const refreshNotifications = useCallback(async (): Promise<void> => {
     const userId = authenticatedUserRef.current?.id;
     if (!userId || !isSupabaseConfigured()) return;
@@ -2245,7 +2257,8 @@ export default function App() {
       .from('notifications')
       .select('*')
       .eq('user_id', userId)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .limit(200);
     if (!error) {
       setNotifications((prev) => mergeNotificationsPreservingLocalReads(prev, (data as NotificationRecord[]) || []));
     }
